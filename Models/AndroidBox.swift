@@ -137,6 +137,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
     var previousService: BoxServiceType?
     var room: String?
     var email: String?
+    var internationalId: String?
+    var serviceId: String?
     var note: String?
     var latitude: Double?
     var longitude: Double?
@@ -151,8 +153,45 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         return URL(string: "https://maps.google.com/?q=\(latitude),\(longitude)")
     }
 
+    var activationMessage: String {
+        var tokens: [String] = []
+        let svcKey: String
+        switch service {
+        case .international: svcKey = "quốc tế"
+        case .japanese: svcKey = "nhật"
+        case .sakura: svcKey = "sakura"
+        case .newhome: svcKey = "newhome"
+        }
+        tokens.append("kích hoạt dv \(svcKey)")
+        let macClean = macAddress
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !macClean.isEmpty { tokens.append("mac: \(macClean)") }
+        if let iid = internationalId?.trimmingCharacters(in: .whitespacesAndNewlines), !iid.isEmpty {
+            tokens.append("id: \(iid)")
+        }
+        if service != .international,
+           let sid = serviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            tokens.append("id \(svcKey): \(sid)")
+        }
+        if let em = email?.trimmingCharacters(in: .whitespacesAndNewlines), !em.isEmpty {
+            tokens.append("email: \(em)")
+        }
+        if let n = note?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+            tokens.append(n)
+        }
+        if let r = room?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+            tokens.append(r)
+        }
+        let addr = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !addr.isEmpty { tokens.append(addr) }
+        return tokens.joined(separator: " ")
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, actionType, address, macAddress, oldMacAddress, service, previousService, room, email, note, latitude, longitude, installedAt
+        case id, actionType, address, macAddress, oldMacAddress, service, previousService, room, email, internationalId, serviceId, note, latitude, longitude, installedAt
     }
 
     init(
@@ -165,6 +204,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         previousService: BoxServiceType? = nil,
         room: String? = nil,
         email: String? = nil,
+        internationalId: String? = nil,
+        serviceId: String? = nil,
         note: String? = nil,
         latitude: Double? = nil,
         longitude: Double? = nil,
@@ -179,6 +220,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         self.previousService = previousService
         self.room = room
         self.email = email
+        self.internationalId = internationalId
+        self.serviceId = serviceId
         self.note = note
         self.latitude = latitude
         self.longitude = longitude
@@ -196,6 +239,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         previousService = try c.decodeIfPresent(BoxServiceType.self, forKey: .previousService)
         room = try c.decodeIfPresent(String.self, forKey: .room)
         email = try c.decodeIfPresent(String.self, forKey: .email)
+        internationalId = try c.decodeIfPresent(String.self, forKey: .internationalId)
+        serviceId = try c.decodeIfPresent(String.self, forKey: .serviceId)
         note = try c.decodeIfPresent(String.self, forKey: .note)
         latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
@@ -301,4 +346,139 @@ struct ADBLogEntry: Identifiable {
         f.dateFormat = "HH:mm:ss.SSS"
         return f
     }()
+}
+
+struct ParsedActivationMessage {
+    var service: BoxServiceType? = nil
+    var mac: String = ""
+    var internationalId: String = ""
+    var serviceId: String = ""
+    var email: String = ""
+    var note: String = ""
+    var room: String = ""
+    var address: String = ""
+}
+
+enum ActivationMessageParser {
+    private static func firstMatch(_ pattern: String, in text: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> (full: String, group1: String)? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let m = re.firstMatch(in: text, range: range),
+              let fullR = Range(m.range, in: text) else { return nil }
+        let full = String(text[fullR])
+        let g1: String
+        if m.numberOfRanges > 1, let g1R = Range(m.range(at: 1), in: text) {
+            g1 = String(text[g1R])
+        } else {
+            g1 = full
+        }
+        return (full, g1)
+    }
+
+    private static func replaceRegex(_ pattern: String, in text: String, with replacement: String = " ") -> String {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return re.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+    }
+
+    static func parse(_ raw: String) -> ParsedActivationMessage {
+        var work = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = work.lowercased()
+        var service: BoxServiceType? = nil
+
+        // 1. Ưu tiên dịch vụ trong ngoặc đơn: VD stv(sakura), itv(nhật)
+        if let m = firstMatch(#"\(([^)]+)\)"#, in: low) {
+            let inner = m.group1
+            if inner.contains("sakura") { service = .sakura }
+            else if inner.contains("newhome") || inner.contains("new home") { service = .newhome }
+            else if inner.contains("itv") || inner.contains("nhật") || inner.contains("nhat") || inner.contains("japan") { service = .japanese }
+            else if inner.contains("quốc tế") || inner.contains("quoc te") || inner.contains("qt") || inner.contains("international") { service = .international }
+        }
+
+        // 2. Xác định theo nhãn id <dịch vụ>
+        if service == nil {
+            if firstMatch(#"\bid\s*sakura\b"#, in: low) != nil { service = .sakura }
+            else if firstMatch(#"\bid\s*(?:itv|nhật|nhat|japan)\b"#, in: low) != nil { service = .japanese }
+            else if firstMatch(#"\bid\s*newhome\b"#, in: low) != nil { service = .newhome }
+        }
+
+        // 3. Từ khóa dịch vụ (itv = truyền hình nhật)
+        if service == nil {
+            if low.contains("sakura") { service = .sakura }
+            else if low.contains("newhome") || low.contains("new home") { service = .newhome }
+            else if low.contains("truyền hình nhật") || low.contains("truyen hinh nhat")
+                        || firstMatch(#"\bitv\b"#, in: low) != nil
+                        || low.contains("nhật") || low.contains("nhat") || low.contains("japan") {
+                service = .japanese
+            } else if low.contains("quốc tế") || low.contains("quoc te") || low.contains("international") {
+                service = .international
+            }
+        }
+
+        // Xóa cụm mở đầu "kích hoạt dv ..."
+        work = replaceRegex(#"kích\s+hoạt\s+(?:dv|dịch\s+vụ)\s+(?:truyền\s+hình\s+(?:quốc\s+tế|nhật)|truyen\s+hinh\s+(?:quoc\s+te|nhat)|\S+(?:\s*\([^)]*\))?)"#, in: work)
+        work = replaceRegex(#"truyền\s+hình\s+(?:quốc\s+tế|nhật)|truyen\s+hinh\s+(?:quoc\s+te|nhat)"#, in: work)
+
+        // MAC
+        var mac = ""
+        if let m = firstMatch(#"\bmac\s*[:\-]?\s*([0-9a-f]{2}(?:[:\-][0-9a-f]{2}){5}|[0-9a-f]{12})\b"#, in: work) {
+            let hex = m.group1.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "").uppercased()
+            var pairs: [String] = []
+            var idx = hex.startIndex
+            while idx < hex.endIndex {
+                let next = hex.index(idx, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
+                pairs.append(String(hex[idx..<next]))
+                idx = next
+            }
+            mac = pairs.joined(separator: ":")
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        // ID dịch vụ trước
+        var serviceId = ""
+        if let m = firstMatch(#"\bid\s*(?:sakura|itv|nhật|nhat|japan|stv|newhome)\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
+            serviceId = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        // ID quốc tế
+        var intlId = ""
+        if let m = firstMatch(#"\bid\s*(?:quốc\s*tế|quoc\s*te|qt)?\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
+            intlId = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        // Email
+        var email = ""
+        if let m = firstMatch(#"(?:email\s*[:\-]?\s*)?([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"#, in: work) {
+            email = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        // Ghi chú dạng "còn 74 ngày stv"
+        var note = ""
+        if let m = firstMatch(#"\b(còn\s+\d+\s*ngày(?:\s+(?!tầng|tang|phòng|phong|số|so|ngõ|ngo|ngách|ngach|đường|duong|phố|pho)[A-Za-z0-9À-ỹ]+){0,2})"#, in: work) {
+            note = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        // Phòng / Tầng
+        var room = ""
+        if let m = firstMatch(#"\b((?:tầng|tang|phòng|phong)\s*[A-Za-z0-9]+|p\.?\s*\d+[A-Za-z]?)"#, in: work) {
+            room = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            work = work.replacingOccurrences(of: m.full, with: " ")
+        }
+
+        let address = replaceRegex(#"\s+"#, in: work).trimmingCharacters(in: CharacterSet(charactersIn: " ,;-"))
+        return ParsedActivationMessage(
+            service: service,
+            mac: mac,
+            internationalId: intlId,
+            serviceId: serviceId,
+            email: email,
+            note: note,
+            room: room,
+            address: address
+        )
+    }
 }

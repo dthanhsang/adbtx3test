@@ -462,6 +462,75 @@ final class AirDroidAutomator: ObservableObject {
         return findByTexts(nodes, keywords: ["Allow", "Permit", "Authorize", "Grant", "授权", "允许", "Cho phép"])
     }
 
+
+    private func isCompleteActionChooser(_ nodes: [AirDroidUiNode]) -> Bool {
+        let blob = nodes.map { $0.labelLower }.joined(separator: " ")
+        let hasTitle = blob.contains("complete action using") ||
+            blob.contains("hoàn tất thao tác") ||
+            (blob.contains("just once") && blob.contains("always"))
+        let hasOptions = blob.contains("battery optimization") ||
+            blob.contains("tối ưu hóa pin") ||
+            blob.contains("settings") ||
+            blob.contains("cài đặt")
+        return hasTitle && hasOptions
+    }
+
+    private func isBatteryOptScreen(_ nodes: [AirDroidUiNode]) -> Bool {
+        let blob = nodes.map { $0.labelLower }.joined(separator: " ")
+        return blob.contains("ignore battery") ||
+            blob.contains("battery optimization") ||
+            blob.contains("let app always run") ||
+            blob.contains("don't optimize") ||
+            blob.contains("unrestricted")
+    }
+
+    private func handleCompleteActionChooser(
+        initialNodes: [AirDroidUiNode],
+        pct: Int,
+        using executor: (String) async throws -> String
+    ) async -> [AirDroidUiNode] {
+        var nodes = initialNodes
+        logStep(pct, "Phát hiện hộp thoại 'Complete action using' (lần đầu cài app).")
+
+        let batteryOpt = findByTexts(nodes, keywords: ["Battery optimization", "Tối ưu hóa pin"])
+        let targetOption = batteryOpt ?? findByTexts(nodes, keywords: ["Settings", "Cài đặt"])
+        if let option = targetOption {
+            await tap(option, pct: pct, reason: "Chooser -> \(option.text.isEmpty ? "Battery optimization" : option.text)", using: executor)
+            _ = await interruptibleSleep(0.7)
+            nodes = await dumpUiNodes(pct: pct, using: executor)
+        }
+
+        let justOnce = findByTexts(nodes, keywords: ["JUST ONCE", "Just once", "Chỉ lần này"])
+            ?? findByTexts(nodes, keywords: ["ALWAYS", "Always", "Mọi lúc"])
+        if let btn = justOnce {
+            await tap(btn, pct: pct, reason: "Chooser -> \(btn.text.isEmpty ? "JUST ONCE" : btn.text)", using: executor)
+            _ = await interruptibleSleep(1.3)
+            nodes = await dumpUiNodes(pct: pct, using: executor)
+        }
+
+        if isCompleteActionChooser(nodes) {
+            logStep(pct, "Chooser vẫn hiển thị -> gửi phím BACK (4) để thoát hộp thoại.")
+            _ = await runShell("input keyevent 4", using: executor)
+            _ = await interruptibleSleep(1.1)
+            nodes = await dumpUiNodes(pct: pct, using: executor)
+        }
+
+        if isBatteryOptScreen(nodes) && !nodes.contains(where: { $0.pkg == Self.packageName && $0.labelLower.contains("security & remote") }) {
+            if let allowBtn = findByTexts(nodes, keywords: ["Allow", "Cho phép", "Don't optimize", "Không tối ưu hóa", "OK"]) {
+                await tap(allowBtn, pct: pct, reason: "Battery optimization -> \(allowBtn.text.isEmpty ? "Allow" : allowBtn.text)", using: executor)
+                _ = await interruptibleSleep(1.0)
+                nodes = await dumpUiNodes(pct: pct, using: executor)
+            }
+            if !nodes.contains(where: { $0.pkg == Self.packageName }) {
+                logStep(pct, "Đang ở ngoài AirDroid (Battery optimization) -> gửi BACK quay lại.")
+                _ = await runShell("input keyevent 4", using: executor)
+                _ = await interruptibleSleep(1.1)
+                nodes = await ensureForeground(pct: pct, using: executor)
+            }
+        }
+        return nodes
+    }
+
     private func findSystemPermissionAllow(_ nodes: [AirDroidUiNode]) -> AirDroidUiNode? {
         if findUpdateCancel(nodes) != nil || isEmailVerificationScreen(nodes) { return nil }
         let sysPkgs: Set<String> = [
@@ -499,6 +568,10 @@ final class AirDroidAutomator: ObservableObject {
                 updateCancelled += 1
                 _ = await interruptibleSleep(1.2)
                 nodes = await ensureForeground(pct: pct, using: executor)
+                continue
+            }
+            if isCompleteActionChooser(nodes) {
+                nodes = await handleCompleteActionChooser(initialNodes: nodes, pct: pct, using: executor)
                 continue
             }
             if isPromoAdPopup(nodes) {
@@ -854,6 +927,12 @@ final class AirDroidAutomator: ObservableObject {
             if let cancelBtn = findUpdateCancel(nodes) {
                 await tap(cancelBtn, pct: pct, reason: "Update available -> Cancel", using: executor)
                 _ = await interruptibleSleep(1.2)
+                continue
+            }
+            if isCompleteActionChooser(nodes) {
+                updateStep("sec_intro", .running, "Đang xử lý Complete action using…")
+                statusLabel = "Xử lý Complete action using (Battery optimization)…"
+                nodes = await handleCompleteActionChooser(initialNodes: nodes, pct: pct, using: executor)
                 continue
             }
             if isPromoAdPopup(nodes) || findStorageContinue(nodes) != nil {

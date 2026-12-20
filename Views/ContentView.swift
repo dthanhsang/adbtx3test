@@ -317,6 +317,9 @@ struct ContentView: View {
     @State private var installMAC = ""
     @State private var installService: BoxServiceType = .international
     @State private var installEmail = ""
+    @State private var installInternationalId = ""
+    @State private var installServiceId = ""
+    @State private var installPasteRaw = ""
     @StateObject private var airAutomator = AirDroidAutomator()
     @State private var airEmail = ""
     @State private var airPassword = ""
@@ -1200,6 +1203,24 @@ struct ContentView: View {
                 .disabled(adb.isBatchRunning || adb.isExecuting)
             }
 
+            if let connected = adb.connectedBox {
+                Button {
+                    assignBoxToInstall(connected)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Lắp mới")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(FBTheme.green)
+                    .clipShape(Capsule())
+                }
+            }
+
             muteYouTubePillButton
         }
         .fbCardStyle()
@@ -1525,6 +1546,40 @@ struct ContentView: View {
         .fbCardStyle()
     }
 
+    private func assignBoxToInstall(_ box: AndroidBox) {
+        Task {
+            var finalMac = (box.macAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if finalMac.isEmpty && adb.connectedBox?.address == box.address {
+                if let fetched = await adb.fetchMACAddress() {
+                    finalMac = fetched.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    store.updateMAC(for: box, mac: finalMac)
+                }
+            }
+            let mappedEmail = store.getEmailForMac(finalMac)
+                ?? (box.airDroidEmail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? box.airDroidEmail : nil)
+                ?? ""
+            await MainActor.run {
+                if !finalMac.isEmpty {
+                    installMAC = finalMac
+                }
+                if !mappedEmail.isEmpty {
+                    installEmail = mappedEmail
+                }
+                installSubTab = .form
+                withAnimation(.easeOut(duration: 0.16)) {
+                    selectedTab = .install
+                }
+                if !finalMac.isEmpty && !mappedEmail.isEmpty {
+                    showToast("Đã gán MAC \(finalMac) & email AirDroid: \(mappedEmail)", style: .success)
+                } else if !finalMac.isEmpty {
+                    showToast("Đã gán MAC \(finalMac) (chưa có email AirDroid đã lưu)", style: .info)
+                } else {
+                    showToast("Chưa đọc được MAC — đã mở Lắp mới", style: .info)
+                }
+            }
+        }
+    }
+
     private func savedBoxRow(_ box: AndroidBox) -> some View {
         let isActive = adb.connectedBox?.address == box.address
         return VStack(alignment: .leading, spacing: 6) {
@@ -1571,6 +1626,12 @@ struct ContentView: View {
                     .foregroundColor(FBTheme.textPrimary)
             }
 
+            if let airEmail = box.airDroidEmail, !airEmail.isEmpty {
+                Label("AirDroid: \(airEmail)", systemImage: "envelope.badge.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(FBTheme.green)
+            }
+
             if let note = box.note, !note.isEmpty {
                 Text("Ghi chú: \(note)")
                     .font(.system(size: 11))
@@ -1596,6 +1657,20 @@ struct ContentView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(FBTheme.greenSoft)
+                            .clipShape(Capsule())
+                    }
+                }
+
+                if isActive || !(box.macAddress ?? "").isEmpty {
+                    Button {
+                        assignBoxToInstall(box)
+                    } label: {
+                        Label("Gán lắp mới", systemImage: "plus.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(FBTheme.blue)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(FBTheme.blueSoft)
                             .clipShape(Capsule())
                     }
                 }
@@ -3325,6 +3400,8 @@ struct ContentView: View {
             item.address.lowercased().contains(q)
                 || item.macAddress.lowercased().contains(q)
                 || item.service.rawValue.lowercased().contains(q)
+                || (item.internationalId?.lowercased().contains(q) ?? false)
+                || (item.serviceId?.lowercased().contains(q) ?? false)
                 || (item.room?.lowercased().contains(q) ?? false)
                 || (item.email?.lowercased().contains(q) ?? false)
         }
@@ -3381,6 +3458,8 @@ struct ContentView: View {
         installMAC = ""
         installOldMAC = ""
         installEmail = ""
+        installInternationalId = ""
+        installServiceId = ""
         installNote = ""
         showNotice("Đã lưu \(item.actionType.rawValue)", "MAC \(item.macAddress) (\(item.service.rawValue)) đã lưu vào máy.", style: .success)
     }
@@ -3406,6 +3485,8 @@ struct ContentView: View {
             previousService: nil,
             room: installRoom,
             email: installEmail,
+            internationalId: installInternationalId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : installInternationalId.trimmingCharacters(in: .whitespacesAndNewlines),
+            serviceId: installService == .international || installServiceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : installServiceId.trimmingCharacters(in: .whitespacesAndNewlines),
             note: installNote,
             latitude: installLat ?? locationService.lastLatitude,
             longitude: installLon ?? locationService.lastLongitude
@@ -3478,7 +3559,65 @@ struct ContentView: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundColor(FBTheme.textPrimary)
 
-            // Địa chỉ (tự lấy GPS hoặc nhập tay)
+            // Dán nhanh tin kích hoạt (tự lọc & điền)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Dán nhanh tin kích hoạt (tự lọc & điền)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(FBTheme.textSecondary)
+                TextField("VD: kích hoạt dv stv(sakura) mac: ... id: ... id sakura: ... email: ...", text: $installPasteRaw, axis: .vertical)
+                    .lineLimit(2...4)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(FBTheme.inputBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 8) {
+                    Button {
+                        let raw = installPasteRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? (UIPasteboard.general.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            : installPasteRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty else {
+                            showToast("Chưa có tin nhắn để lọc", style: .info)
+                            return
+                        }
+                        if installPasteRaw.isEmpty { installPasteRaw = raw }
+                        let p = ActivationMessageParser.parse(raw)
+                        var filled: [String] = []
+                        if let svc = p.service { installService = svc; filled.append(svc.rawValue) }
+                        if !p.mac.isEmpty { installMAC = p.mac; filled.append("MAC") }
+                        if !p.internationalId.isEmpty { installInternationalId = p.internationalId; filled.append("ID QT") }
+                        if !p.serviceId.isEmpty { installServiceId = p.serviceId; filled.append("ID DV") }
+                        if !p.email.isEmpty { installEmail = p.email; filled.append("Email") }
+                        if !p.note.isEmpty { installNote = p.note; filled.append("Ghi chú") }
+                        if !p.room.isEmpty { installRoom = p.room; filled.append("Phòng") }
+                        if !p.address.isEmpty { installAddress = p.address; filled.append("Địa chỉ") }
+                        showToast(filled.isEmpty ? "Không nhận diện được thông tin" : "Đã tự điền: \(filled.joined(separator: ", "))", style: filled.isEmpty ? .info : .success)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.on.clipboard.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Dán & Tự điền")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(FBTheme.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    if !installPasteRaw.isEmpty {
+                        Button("Xoá") { installPasteRaw = "" }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(FBTheme.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(FBTheme.inputBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+
+                        // Địa chỉ (tự lấy GPS hoặc nhập tay)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Địa chỉ lắp đặt")
@@ -3611,7 +3750,39 @@ struct ContentView: View {
                 }
             }
 
-            // Email (tùy chọn)
+            // ID quốc tế (luôn hiển thị) + ID dịch vụ (khi chọn Nhật / Sakura / Newhome)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("ID quốc tế")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(FBTheme.textSecondary)
+                TextField("VD: cc1d74ac5062", text: $installInternationalId)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(FBTheme.inputBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                if installService != .international {
+                    Text("ID \(installService.rawValue)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(FBTheme.textSecondary)
+                    TextField("VD: deee379335894", text: $installServiceId)
+                        .font(.system(size: 13, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .background(FBTheme.inputBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text("Dịch vụ lưu vẫn là \(installService.rawValue) (nhập kèm ID quốc tế ở trên).")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(FBTheme.textSecondary)
+                }
+            }
+
+                        // Email (tùy chọn)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Email AirDroid (tự gán theo MAC)")
                     .font(.system(size: 12, weight: .semibold))
@@ -3869,6 +4040,20 @@ struct ContentView: View {
                         Text(item.address)
                             .font(.system(size: 12))
                             .foregroundColor(FBTheme.textPrimary)
+                        if (item.internationalId?.isEmpty == false) || (item.serviceId?.isEmpty == false) {
+                            HStack(spacing: 8) {
+                                if let iid = item.internationalId, !iid.isEmpty {
+                                    Text("ID QT: \(iid)")
+                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                        .foregroundColor(FBTheme.textPrimary)
+                                }
+                                if let sid = item.serviceId, !sid.isEmpty {
+                                    Text("ID \(item.service.rawValue): \(sid)")
+                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                        .foregroundColor(FBTheme.blue)
+                                }
+                            }
+                        }
                         HStack(spacing: 10) {
                             if let room = item.room, !room.isEmpty {
                                 Text("Phòng: \(room)")
@@ -3882,6 +4067,21 @@ struct ContentView: View {
                                     .lineLimit(1)
                             }
                             Spacer()
+                            Button {
+                                UIPasteboard.general.string = item.activationMessage
+                                showToast("Đã copy tin kích hoạt", style: .success)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "doc.on.doc")
+                                    Text("Copy")
+                                }
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(FBTheme.green)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(FBTheme.greenSoft)
+                                .clipShape(Capsule())
+                            }
                             HStack(spacing: 4) {
                                 Image(systemName: "slider.horizontal.3")
                                 Text("Sửa")
