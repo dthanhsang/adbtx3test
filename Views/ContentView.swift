@@ -1232,7 +1232,7 @@ struct ContentView: View {
                             )
                     )
                     .shadow(color: Color(red: 0.15, green: 0.90, blue: 0.60).opacity(0.25), radius: 6, x: 0, y: 2)
-                Text("DTS")
+                Text("Commal Tools")
                     .font(.system(size: 12.5, weight: .black, design: .rounded))
                     .foregroundStyle(
                         LinearGradient(
@@ -5688,7 +5688,7 @@ struct ContentView: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundColor(FBTheme.textPrimary)
 
-            Text("DTS ADB là công cụ kỹ thuật trên iPhone giúp quét mạng LAN, kết nối ADB TCP/IP trực tiếp tới Android Box, gửi lệnh nhanh, cài APK, quản lý ứng dụng cài đặt/hệ thống, theo dõi lịch sử lắp đặt và xuất báo cáo Excel tiện lợi.")
+            Text("Commal Tools là công cụ kỹ thuật trên iPhone giúp quét mạng LAN, kết nối ADB TCP/IP trực tiếp tới Android Box, gửi lệnh nhanh, cài APK, quản lý ứng dụng cài đặt/hệ thống, theo dõi lịch sử lắp đặt và xuất báo cáo Excel tiện lợi.")
                 .font(.system(size: 13))
                 .foregroundColor(FBTheme.textPrimary)
                 .lineSpacing(3)
@@ -5832,7 +5832,7 @@ private extension View {
                             .frame(width: 48, height: 48)
                             .overlay(Image(systemName: "tv.fill").font(.system(size: 22)).foregroundColor(.white))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("DTS Box").font(.system(size: 22, weight: .heavy)).foregroundColor(.white)
+                            Text("Commal Tools").font(.system(size: 22, weight: .heavy)).foregroundColor(.white)
                             Text("Quản lý kho & lắp đặt thiết bị").font(.system(size: 12)).foregroundColor(Color.white.opacity(0.65))
                         }
                     }

@@ -614,6 +614,64 @@ final class FirebaseTeamSync: ObservableObject {
         return "\(diff / 86400) ngày trước"
     }
 
+    // MARK: - Đồng bộ cá nhân (khi người dùng chưa tham gia Team)
+    private var personalEmailKey: String = ""
+
+    func setAccountEmail(_ email: String?) {
+        let clean = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allowed = CharacterSet.alphanumerics
+        personalEmailKey = clean.unicodeScalars.map { allowed.contains($0) ? String($0) : "_" }.joined()
+        if !hasActiveTeam && !personalEmailKey.isEmpty {
+            lastSyncText = "Sẵn sàng đồng bộ tài khoản cá nhân"
+        }
+    }
+
+    private func personalDocURL() -> URL? {
+        let proj = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !proj.isEmpty, !personalEmailKey.isEmpty else { return nil }
+        return URL(string: "https://firestore.googleapis.com/v1/projects/\(proj)/databases/(default)/documents/users/\(personalEmailKey)")
+    }
+
+    func pushPersonalSnapshot(store: BoxStore) async -> Bool {
+        guard isOnline, let url = personalDocURL() else { return false }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            let token = try await ensureAnonymousAuth()
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            let instStr = String(data: try enc.encode(store.installations), encoding: .utf8) ?? "[]"
+            let histStr = String(data: try enc.encode(store.history), encoding: .utf8) ?? "[]"
+            let iso = ISO8601DateFormatter()
+            let bodyDict: [String: Any] = [
+                "fields": [
+                    "emailKey": ["stringValue": personalEmailKey],
+                    "updatedAt": ["stringValue": iso.string(from: .now)],
+                    "nguoiCapNhat": ["stringValue": displayName],
+                    "soBoxDangChay": ["integerValue": String(store.installations.filter { $0.actionType != .retrieve }.count)],
+                    "soBoxDaThuHoi": ["integerValue": String(store.installations.filter { $0.actionType == .retrieve }.count)],
+                    "tongNhatKy": ["integerValue": String(store.history.count)],
+                    "installationsJson": ["stringValue": instStr],
+                    "historyJson": ["stringValue": histStr]
+                ]
+            ]
+            var req = URLRequest(url: url)
+            req.httpMethod = "PATCH"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.httpBody = try JSONSerialization.data(withJSONObject: bodyDict)
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                updateTimestampText("Đã lưu cá nhân lúc")
+                return true
+            }
+            return false
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
     func deleteOwnedTeam(code: String) {
         ownedTeams.removeAll { $0.code == code }
         persistOwnedTeams()

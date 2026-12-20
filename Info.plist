@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>DTS</string>
+	<string>Commal Tools</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -18,13 +18,13 @@
 		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>DTS dùng camera để chụp nhãn và tự động quét địa chỉ MAC của Android Box.</string>
+	<string>Commal Tools dùng camera để chụp nhãn và tự động quét địa chỉ MAC của Android Box.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>DTS tìm Android Box trong mạng Wi-Fi nội bộ và kết nối để gửi lệnh ADB và điều khiển trực tiếp.</string>
+	<string>Commal Tools tìm Android Box trong mạng Wi-Fi nội bộ và kết nối để gửi lệnh ADB và điều khiển trực tiếp.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>DTS dùng vị trí iPhone để gắn tọa độ và địa chỉ cho từng Android Box khi lưu và xuất báo cáo Excel.</string>
+	<string>Commal Tools dùng vị trí iPhone để gắn tọa độ và địa chỉ cho từng Android Box khi lưu và xuất báo cáo Excel.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>DTS truy cập ảnh để chọn ảnh nhãn và tự động quét địa chỉ MAC của Android Box.</string>
+	<string>Commal Tools truy cập ảnh để chọn ảnh nhãn và tự động quét địa chỉ MAC của Android Box.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

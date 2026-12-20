@@ -678,20 +678,86 @@ final class WarehouseStore: ObservableObject {
         save()
     }
 
+    func isPlaceholderMac(_ mac: String) -> Bool {
+        mac.uppercased().hasPrefix("CHUA-MAC-")
+    }
+
+    func importBulkWithoutMac(quantity: Int, model: String = "TX3 Mini 2/16", source: String = "Nhập lô", note: String = "") -> (Bool, String) {
+        guard quantity >= 1 else { return (false, "Số lượng phải lớn hơn 0") }
+        let qty = min(quantity, 200)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "TX3 Mini 2/16" : model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Nhập lô" : source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let df = DateFormatter()
+        df.dateFormat = "ddMM-HHmm"
+        let tag = df.string(from: .now)
+        for i in 1...qty {
+            let code = String(format: "CHUA-MAC-%@-%02d", tag, i)
+            boxes.insert(WarehouseBox(mac: code, model: cleanModel, source: cleanSource, status: .inStock, note: cleanNote), at: 0)
+        }
+        save()
+        return (true, "Đã nhập lô (+\(qty) box): \(cleanModel)")
+    }
+
+    func assignMacToBox(id: UUID, rawMac: String) -> (Bool, String) {
+        let mac = normalizeWarehouseMac(rawMac)
+        guard mac.count >= 11 else { return (false, "Địa chỉ MAC chưa hợp lệ") }
+        if let dup = boxes.first(where: { $0.id != id && !isPlaceholderMac($0.mac) && normalizeWarehouseMac($0.mac) == mac }) {
+            return (false, "MAC \(mac) đã có trong kho (\(dup.status.rawValue))")
+        }
+        guard let idx = boxes.firstIndex(where: { $0.id == id }) else {
+            return (false, "Không tìm thấy box trong kho")
+        }
+        boxes[idx].mac = mac
+        save()
+        return (true, "Đã gắn MAC: \(mac)")
+    }
+
+    private func canonicalOcrMac(_ raw: String) -> String {
+        let filtered = normalizeWarehouseMac(raw).filter { $0.isLetter || $0.isNumber }
+        return String(filtered.map { ch -> Character in
+            switch ch {
+            case "O": return "0"
+            case "I", "L": return "1"
+            case "Z": return "2"
+            case "S": return "5"
+            case "G": return "6"
+            case "B": return "8"
+            default: return ch
+            }
+        })
+    }
+
     @discardableResult
     func markInstalledIfInWarehouse(_ rawMac: String, locationNote: String = "") -> Bool {
         let norm = normalizeWarehouseMac(rawMac)
-        guard !norm.isEmpty, let idx = boxes.firstIndex(where: { normalizeWarehouseMac($0.mac) == norm }) else { return false }
-        let cur = boxes[idx]
-        if cur.status == .inStock || cur.status == .carried {
-            boxes[idx].status = .installed
-            if !locationNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                boxes[idx].note = locationNote.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            save()
-            return true
+        guard !norm.isEmpty else { return false }
+        var matchedIdx = boxes.firstIndex {
+            ($0.status == .inStock || $0.status == .carried) &&
+                !isPlaceholderMac($0.mac) &&
+                normalizeWarehouseMac($0.mac) == norm
         }
-        return false
+        if matchedIdx == nil {
+            let targetCanon = canonicalOcrMac(norm)
+            if targetCanon.count == 12 {
+                let candidates = boxes.indices.filter { i in
+                    let b = boxes[i]
+                    return (b.status == .inStock || b.status == .carried) &&
+                        !isPlaceholderMac(b.mac) &&
+                        canonicalOcrMac(b.mac) == targetCanon
+                }
+                if candidates.count == 1 {
+                    matchedIdx = candidates.first
+                }
+            }
+        }
+        guard let idx = matchedIdx else { return false }
+        boxes[idx].status = .installed
+        if !locationNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            boxes[idx].note = locationNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        save()
+        return true
     }
 
     @discardableResult
