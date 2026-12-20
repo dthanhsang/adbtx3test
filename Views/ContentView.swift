@@ -554,7 +554,7 @@ struct ContentView: View {
                             updated.expiryAt = newExp
                             updated.expiryDays = "còn \(newRem) ngày"
                             store.currentActorName = teamSync.effectiveActorName
-                            store.updateInstallation(updated, summary: "Gia hạn thêm \(addDays) ngày (còn \(newRem) ngày)")
+                            store.updateInstallation(updated)
                             if teamSync.isInTeam {
                                 teamSync.markPendingSync()
                                 Task { _ = await teamSync.syncNow(store: store, silent: true) }
@@ -562,7 +562,7 @@ struct ContentView: View {
                             showToast("Đã gia hạn +\(addDays) ngày (tổng còn \(newRem) ngày)", style: .success)
                             renewInstallTarget = nil
                         }
-                        .fontWeight(.bold)
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundColor(FBTheme.blue)
                     }
                 }
@@ -576,16 +576,11 @@ struct ContentView: View {
             }
         }
         .sheet(item: $detailInstallTarget) { item in
-            let fmt: DateFormatter = {
-                let f = DateFormatter()
-                f.dateFormat = "dd/MM/yyyy HH:mm:ss"
-                return f
-            }()
             NavigationView {
                 List {
                     Section("Thông tin Box") {
                         LabeledContent("Tác vụ", value: item.actionType.rawValue)
-                        LabeledContent("Ngày giờ", value: fmt.string(from: item.installedAt))
+                        LabeledContent("Ngày giờ", value: item.installedAt.formatted(date: .numeric, time: .standard))
                         LabeledContent("MAC", value: item.macAddress)
                         if let old = item.oldMacAddress, !old.isEmpty { LabeledContent("MAC cũ", value: old) }
                         LabeledContent("Dịch vụ", value: item.service.rawValue)
@@ -597,7 +592,7 @@ struct ContentView: View {
                                 .foregroundColor(item.isExpiringSoon() ? FBTheme.red : FBTheme.green)
                         }
                         if let expDate = item.effectiveExpiryAt() {
-                            LabeledContent("Mốc hết hạn", value: fmt.string(from: expDate))
+                            LabeledContent("Mốc hết hạn", value: expDate.formatted(date: .numeric, time: .shortened))
                         }
                         if let em = item.email, !em.isEmpty { LabeledContent("Email AirDroid", value: em) }
                     }
@@ -4223,15 +4218,14 @@ struct ContentView: View {
                         .padding(.vertical, 14)
                 }
 
-                let dateFilteredInstallations: [BoxInstallation] = filteredInstallations.filter { item in
+                ForEach(filteredInstallations.filter { item in
                     switch installDateFilter {
                     case 1: return Calendar.current.isDateInToday(item.installedAt)
                     case 2: return Date().timeIntervalSince(item.installedAt) <= 7 * 86400
                     case 3: return Date().timeIntervalSince(item.installedAt) <= 30 * 86400
                     default: return true
                     }
-                }
-                ForEach(dateFilteredInstallations) { item in
+                }) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(item.macAddress)
