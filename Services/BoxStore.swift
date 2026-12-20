@@ -364,6 +364,9 @@ final class BoxStore: ObservableObject {
         if clean.internationalId?.isEmpty == true { clean.internationalId = nil }
         clean.serviceId = clean.serviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.serviceId?.isEmpty == true { clean.serviceId = nil }
+        clean.expiryDays = clean.expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.expiryDays?.isEmpty == true { clean.expiryDays = nil }
+        if clean.expiryAt == nil { clean.expiryAt = clean.effectiveExpiryAt() }
         clean.note = clean.note?.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.note?.isEmpty == true { clean.note = nil }
         if let em = clean.email, !em.isEmpty, !clean.macAddress.isEmpty { saveMacAirDroidEmail(mac: clean.macAddress, host: nil, email: em) }
@@ -389,6 +392,9 @@ final class BoxStore: ObservableObject {
         if clean.internationalId?.isEmpty == true { clean.internationalId = nil }
         clean.serviceId = clean.serviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.serviceId?.isEmpty == true { clean.serviceId = nil }
+        clean.expiryDays = clean.expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.expiryDays?.isEmpty == true { clean.expiryDays = nil }
+        if clean.expiryAt == nil { clean.expiryAt = clean.effectiveExpiryAt() }
         clean.note = clean.note?.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.note?.isEmpty == true { clean.note = nil }
         let previous = installations[idx]
@@ -677,7 +683,7 @@ final class BoxStore: ObservableObject {
         let list = installations(in: range)
 
         var lines: [String] = [
-            "STT,Địa chỉ lắp đặt,Phòng,Địa chỉ MAC,Dịch vụ chạy,ID quốc tế,ID dịch vụ,Email,Ghi chú,Thời gian lắp đặt,Vĩ độ,Kinh độ,Link Google Maps"
+            "STT,Địa chỉ lắp đặt,Phòng,Địa chỉ MAC,Dịch vụ chạy,ID STV,ID dịch vụ,Hạn sử dụng,Email,Ghi chú,Thời gian lắp đặt,Vĩ độ,Kinh độ,Link Google Maps"
         ]
 
         for (index, item) in list.enumerated() {
@@ -693,6 +699,7 @@ final class BoxStore: ObservableObject {
                 item.service.rawValue,
                 item.internationalId ?? "",
                 item.serviceId ?? "",
+                item.expiryDisplayText() ?? "",
                 item.email ?? "",
                 item.note ?? "",
                 formatter.string(from: item.installedAt),
@@ -800,9 +807,9 @@ final class BoxStore: ObservableObject {
 
         let headers = [
             "STT", "Loại tác vụ", "Địa chỉ lắp đặt", "Phòng", "Địa chỉ MAC", "MAC cũ / DV cũ",
-            "Dịch vụ chạy", "ID quốc tế", "ID dịch vụ", "Email AirDroid", "Ghi chú", "Thời gian", "Vĩ độ", "Kinh độ", "Link Google Maps"
+            "Dịch vụ chạy", "ID STV", "ID dịch vụ", "Hạn sử dụng", "Email AirDroid", "Ghi chú", "Thời gian", "Vĩ độ", "Kinh độ", "Link Google Maps"
         ]
-        let widths: [Double] = [6, 20, 34, 12, 20, 22, 22, 18, 18, 24, 24, 18, 12, 12, 34]
+        let widths: [Double] = [6, 20, 34, 12, 20, 22, 22, 18, 18, 18, 24, 24, 18, 12, 12, 34]
 
         let rows: [[XLSXExporter.Cell]] = list.enumerated().map { index, item in
             let prevDetail: String
@@ -825,6 +832,7 @@ final class BoxStore: ObservableObject {
                 XLSXExporter.Cell(item.service.rawValue, style: 4),
                 XLSXExporter.Cell(item.internationalId ?? ""),
                 XLSXExporter.Cell(item.serviceId ?? ""),
+                XLSXExporter.Cell(item.expiryDays ?? ""),
                 XLSXExporter.Cell(item.email ?? ""),
                 XLSXExporter.Cell(item.note ?? ""),
                 XLSXExporter.Cell(formatter.string(from: item.installedAt)),

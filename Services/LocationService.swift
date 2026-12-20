@@ -243,4 +243,33 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.range(of: #"^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$"#, options: .regularExpression) != nil
     }
+
+    func geocodeAddress(_ query: String) async -> (latitude: Double, longitude: Double)? {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 4 else { return nil }
+
+        // 1. Apple CLGeocoder
+        if let placemarks = try? await CLGeocoder().geocodeAddressString(clean),
+           let coord = placemarks.first?.location?.coordinate {
+            return (coord.latitude, coord.longitude)
+        }
+
+        // 2. Fallback Nominatim OpenStreetMap
+        guard let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=\(encoded)") else {
+            return nil
+        }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.setValue("DTS-iOS/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let first = arr.first,
+              let latStr = first["lat"] as? String,
+              let lonStr = first["lon"] as? String,
+              let lat = Double(latStr),
+              let lon = Double(lonStr) else {
+            return nil
+        }
+        return (lat, lon)
+    }
 }

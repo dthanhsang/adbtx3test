@@ -253,7 +253,13 @@ struct ContentView: View {
     @StateObject private var locationService = LocationService()
     @StateObject private var teamSync = FirebaseTeamSync()
 
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("adbbox.darkMode") private var isDarkMode = false
+    @AppStorage("adbbox.lastHost") private var lastADBHost = ""
+    @AppStorage("adbbox.lastPort") private var lastADBPort = 5555
+    @State private var editStvId = ""
+    @State private var editServiceId = ""
+    @State private var addressGeocodeTask: Task<Void, Never>? = nil
     @State private var showAPKImporter = false
     @State private var appSearchText = ""
     @State private var selectedTab: DockTab = .connect
@@ -319,6 +325,12 @@ struct ContentView: View {
     @State private var installEmail = ""
     @State private var installInternationalId = ""
     @State private var installServiceId = ""
+    @State private var installExpiryDays = ""
+    @State private var detailInstallTarget: BoxInstallation? = nil
+    @State private var renewInstallTarget: BoxInstallation? = nil
+    @State private var renewDaysInput: String = "30"
+    @State private var editAddRenewDays: String = ""
+    @State private var installDateFilter: Int = 0
     @State private var installPasteRaw = ""
     @StateObject private var airAutomator = AirDroidAutomator()
     @State private var airEmail = ""
@@ -505,6 +517,127 @@ struct ContentView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: selectedInstallForAction?.id)
         .ignoresSafeArea(.container, edges: .bottom)
         .preferredColorScheme(isDarkMode ? .dark : .light)
+        .sheet(item: $renewInstallTarget) { target in
+            NavigationView {
+                Form {
+                    Section("Trạng thái hiện tại") {
+                        LabeledContent("MAC", value: target.macAddress)
+                        LabeledContent("Hạn sử dụng", value: target.expiryDisplayText() ?? "Chưa đặt")
+                    }
+                    Section("Gia hạn thêm (ngày)") {
+                        HStack(spacing: 8) {
+                            ForEach([30, 90, 180, 365], id: \.self) { d in
+                                Button("+\(d)") { renewDaysInput = "\(d)" }
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(renewDaysInput == "\(d)" ? .white : FBTheme.blue)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(renewDaysInput == "\(d)" ? FBTheme.blue : FBTheme.blueSoft)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        TextField("Nhập số ngày gia hạn thêm", text: $renewDaysInput)
+                            .keyboardType(.numberPad)
+                    }
+                    Section {
+                        Button("Xác nhận gia hạn") {
+                            let clean = renewDaysInput.filter { $0.isNumber }
+                            guard let addDays = Int(clean), addDays > 0 else {
+                                showToast("Nhập số ngày gia hạn hợp lệ (> 0)", style: .info)
+                                return
+                            }
+                            let now = Date()
+                            let base = max(target.effectiveExpiryAt() ?? now, now)
+                            let newExp = base.addingTimeInterval(Double(addDays) * 86_400)
+                            let newRem = Int(ceil(newExp.timeIntervalSince(now) / 86_400))
+                            var updated = target
+                            updated.expiryAt = newExp
+                            updated.expiryDays = "còn \(newRem) ngày"
+                            store.currentActorName = teamSync.effectiveActorName
+                            store.updateInstallation(updated, summary: "Gia hạn thêm \(addDays) ngày (còn \(newRem) ngày)")
+                            if teamSync.isInTeam {
+                                teamSync.markPendingSync()
+                                Task { _ = await teamSync.syncNow(store: store, silent: true) }
+                            }
+                            showToast("Đã gia hạn +\(addDays) ngày (tổng còn \(newRem) ngày)", style: .success)
+                            renewInstallTarget = nil
+                        }
+                        .fontWeight(.bold)
+                        .foregroundColor(FBTheme.blue)
+                    }
+                }
+                .navigationTitle("Gia hạn Box")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Huỷ") { renewInstallTarget = nil }
+                    }
+                }
+            }
+        }
+        .sheet(item: $detailInstallTarget) { item in
+            let fmt: DateFormatter = {
+                let f = DateFormatter()
+                f.dateFormat = "dd/MM/yyyy HH:mm:ss"
+                return f
+            }()
+            NavigationView {
+                List {
+                    Section("Thông tin Box") {
+                        LabeledContent("Tác vụ", value: item.actionType.rawValue)
+                        LabeledContent("Ngày giờ", value: fmt.string(from: item.installedAt))
+                        LabeledContent("MAC", value: item.macAddress)
+                        if let old = item.oldMacAddress, !old.isEmpty { LabeledContent("MAC cũ", value: old) }
+                        LabeledContent("Dịch vụ", value: item.service.rawValue)
+                        if let prev = item.previousService { LabeledContent("Dịch vụ cũ", value: prev.rawValue) }
+                        if let iid = item.internationalId, !iid.isEmpty { LabeledContent("ID STV", value: iid) }
+                        if let sid = item.serviceId, !sid.isEmpty { LabeledContent("ID \(item.service.rawValue)", value: sid) }
+                        if let exText = item.expiryDisplayText() {
+                            LabeledContent("Hạn sử dụng", value: exText)
+                                .foregroundColor(item.isExpiringSoon() ? FBTheme.red : FBTheme.green)
+                        }
+                        if let expDate = item.effectiveExpiryAt() {
+                            LabeledContent("Mốc hết hạn", value: fmt.string(from: expDate))
+                        }
+                        if let em = item.email, !em.isEmpty { LabeledContent("Email AirDroid", value: em) }
+                    }
+                    Section("Vị trí & Ghi chú") {
+                        if let r = item.room, !r.isEmpty { LabeledContent("Phòng / Tầng", value: r) }
+                        LabeledContent("Địa chỉ", value: item.address)
+                        if let lat = item.latitude, let lon = item.longitude {
+                            LabeledContent("GPS", value: String(format: "%.6f, %.6f", lat, lon))
+                        }
+                        if let n = item.note, !n.isEmpty { LabeledContent("Ghi chú", value: n) }
+                    }
+                    Section {
+                        Button {
+                            UIPasteboard.general.string = item.activationMessage
+                            showToast("Đã copy tin \(item.actionType.rawValue.lowercased())", style: .success)
+                        } label: {
+                            Label("Copy tin theo tác vụ", systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+                .navigationTitle("Chi tiết Box")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Đóng") { detailInstallTarget = nil }
+                    }
+                }
+            }
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                tryAutoReconnectADB()
+            }
+        }
+        .onChange(of: adb.connectedBox?.address) { _ in
+            if let box = adb.connectedBox, !box.host.isEmpty {
+                lastADBHost = box.host
+                lastADBPort = Int(box.port)
+            }
+        }
         .onAppear {
             if manualHost.isEmpty {
                 manualHost = scanner.defaultManualIPPrefix
@@ -521,6 +654,7 @@ struct ContentView: View {
                 guard let store else { return }
                 _ = await teamSync.syncNow(store: store, silent: true)
             }
+            tryAutoReconnectADB()
             if teamSync.isConfigured && teamSync.isInTeam {
                 Task { _ = await teamSync.syncNow(store: store, silent: true) }
             }
@@ -1544,6 +1678,20 @@ struct ContentView: View {
             }
         }
         .fbCardStyle()
+    }
+
+    private func tryAutoReconnectADB() {
+        let host = lastADBHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, adb.connectedBox == nil, !adb.isConnecting else { return }
+        let port = UInt16(clamping: lastADBPort > 0 ? lastADBPort : 5555)
+        let target = store.boxes.first(where: { $0.host == host && $0.port == port })
+            ?? AndroidBox(nickname: "Box \(host)", host: host, port: port)
+        Task {
+            let ok = await adb.connect(to: target)
+            if ok {
+                adb.log(.info, "Tự kết nối lại ADB: \(host):\(port)")
+            }
+        }
     }
 
     private func assignBoxToInstall(_ box: AndroidBox) {
@@ -3402,6 +3550,7 @@ struct ContentView: View {
                 || item.service.rawValue.lowercased().contains(q)
                 || (item.internationalId?.lowercased().contains(q) ?? false)
                 || (item.serviceId?.lowercased().contains(q) ?? false)
+                || (item.expiryDays?.lowercased().contains(q) ?? false)
                 || (item.room?.lowercased().contains(q) ?? false)
                 || (item.email?.lowercased().contains(q) ?? false)
         }
@@ -3460,6 +3609,7 @@ struct ContentView: View {
         installEmail = ""
         installInternationalId = ""
         installServiceId = ""
+        installExpiryDays = ""
         installNote = ""
         showNotice("Đã lưu \(item.actionType.rawValue)", "MAC \(item.macAddress) (\(item.service.rawValue)) đã lưu vào máy.", style: .success)
     }
@@ -3487,6 +3637,7 @@ struct ContentView: View {
             email: installEmail,
             internationalId: installInternationalId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : installInternationalId.trimmingCharacters(in: .whitespacesAndNewlines),
             serviceId: installService == .international || installServiceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : installServiceId.trimmingCharacters(in: .whitespacesAndNewlines),
+            expiryDays: installExpiryDays.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : installExpiryDays.trimmingCharacters(in: .whitespacesAndNewlines),
             note: installNote,
             latitude: installLat ?? locationService.lastLatitude,
             longitude: installLon ?? locationService.lastLongitude
@@ -3585,9 +3736,10 @@ struct ContentView: View {
                         var filled: [String] = []
                         if let svc = p.service { installService = svc; filled.append(svc.rawValue) }
                         if !p.mac.isEmpty { installMAC = p.mac; filled.append("MAC") }
-                        if !p.internationalId.isEmpty { installInternationalId = p.internationalId; filled.append("ID QT") }
+                        if !p.internationalId.isEmpty { installInternationalId = p.internationalId; filled.append("ID STV") }
                         if !p.serviceId.isEmpty { installServiceId = p.serviceId; filled.append("ID DV") }
                         if !p.email.isEmpty { installEmail = p.email; filled.append("Email") }
+                        if !p.expiryDays.isEmpty { installExpiryDays = p.expiryDays; filled.append("Hạn SD") }
                         if !p.note.isEmpty { installNote = p.note; filled.append("Ghi chú") }
                         if !p.room.isEmpty { installRoom = p.room; filled.append("Phòng") }
                         if !p.address.isEmpty { installAddress = p.address; filled.append("Địa chỉ") }
@@ -3631,6 +3783,23 @@ struct ContentView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(FBTheme.blue)
                     }
+                    Button {
+                        let q = installAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard q.count >= 4 else { return }
+                        Task {
+                            if let coord = await locationService.geocodeAddress(q) {
+                                installLat = coord.latitude
+                                installLon = coord.longitude
+                                showToast("Đã chuyển bản đồ tới địa chỉ vừa nhập", style: .success)
+                            } else {
+                                showToast("Chưa tìm thấy toạ độ cho địa chỉ này", style: .info)
+                            }
+                        }
+                    } label: {
+                        Label("Định vị", systemImage: "magnifyingglass")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(FBTheme.green)
+                    }
                 }
                 TextField("Đang tự lấy GPS… (nhập tay để sửa)", text: $installAddress)
                     .font(.system(size: 13))
@@ -3641,6 +3810,20 @@ struct ContentView: View {
                     .onChange(of: installAddress) { newVal in
                         if newVal != locationService.lastAddress && !newVal.isEmpty {
                             didManuallyEditInstallAddress = true
+                            addressGeocodeTask?.cancel()
+                            let q = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if q.count >= 8 {
+                                addressGeocodeTask = Task {
+                                    try? await Task.sleep(nanoseconds: 950_000_000)
+                                    guard !Task.isCancelled else { return }
+                                    if let coord = await locationService.geocodeAddress(q) {
+                                        await MainActor.run {
+                                            installLat = coord.latitude
+                                            installLon = coord.longitude
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
             }
@@ -3721,7 +3904,10 @@ struct ContentView: View {
                     ForEach(BoxServiceType.allCases) { svc in
                         let active = installService == svc
                         Button {
-                            installService = svc
+                            if installService != svc {
+                                installService = svc
+                                installServiceId = ""
+                            }
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: active ? "checkmark.circle.fill" : "tv")
@@ -3752,7 +3938,7 @@ struct ContentView: View {
 
             // ID quốc tế (luôn hiển thị) + ID dịch vụ (khi chọn Nhật / Sakura / Newhome)
             VStack(alignment: .leading, spacing: 6) {
-                Text("ID quốc tế")
+                Text("ID STV")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(FBTheme.textSecondary)
                 TextField("VD: cc1d74ac5062", text: $installInternationalId)
@@ -3776,10 +3962,23 @@ struct ContentView: View {
                         .padding(.vertical, 9)
                         .background(FBTheme.inputBg)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Text("Dịch vụ lưu vẫn là \(installService.rawValue) (nhập kèm ID quốc tế ở trên).")
+                    Text("Dịch vụ lưu vẫn là \(installService.rawValue) (nhập kèm ID STV ở trên).")
                         .font(.system(size: 10.5))
                         .foregroundColor(FBTheme.textSecondary)
                 }
+            }
+
+                        // Hạn sử dụng (VD: còn 74 ngày stv)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Hạn sử dụng")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(FBTheme.textSecondary)
+                TextField("VD: còn 74 ngày stv", text: $installExpiryDays)
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(FBTheme.inputBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
                         // Email (tùy chọn)
@@ -3984,6 +4183,25 @@ struct ContentView: View {
                     }
                 }
 
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(["Tất cả", "Hôm nay", "7 ngày", "30 ngày"].enumerated()), id: \.offset) { idx, label in
+                            let active = installDateFilter == idx
+                            Button {
+                                installDateFilter = idx
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(active ? .white : FBTheme.textSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(active ? FBTheme.blue : FBTheme.inputBg)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
@@ -4005,7 +4223,15 @@ struct ContentView: View {
                         .padding(.vertical, 14)
                 }
 
-                ForEach(filteredInstallations) { item in
+                let dateFilteredInstallations: [BoxInstallation] = filteredInstallations.filter { item in
+                    switch installDateFilter {
+                    case 1: return Calendar.current.isDateInToday(item.installedAt)
+                    case 2: return Date().timeIntervalSince(item.installedAt) <= 7 * 86400
+                    case 3: return Date().timeIntervalSince(item.installedAt) <= 30 * 86400
+                    default: return true
+                    }
+                }
+                ForEach(dateFilteredInstallations) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(item.macAddress)
@@ -4040,10 +4266,15 @@ struct ContentView: View {
                         Text(item.address)
                             .font(.system(size: 12))
                             .foregroundColor(FBTheme.textPrimary)
+                        if let expText = item.expiryDisplayText() {
+                            Text(expText)
+                                .font(.system(size: 11, weight: item.isExpiringSoon() ? .bold : .semibold))
+                                .foregroundColor(item.isExpiringSoon() ? FBTheme.red : FBTheme.green)
+                        }
                         if (item.internationalId?.isEmpty == false) || (item.serviceId?.isEmpty == false) {
                             HStack(spacing: 8) {
                                 if let iid = item.internationalId, !iid.isEmpty {
-                                    Text("ID QT: \(iid)")
+                                    Text("ID STV: \(iid)")
                                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                         .foregroundColor(FBTheme.textPrimary)
                                 }
@@ -4067,13 +4298,44 @@ struct ContentView: View {
                                     .lineLimit(1)
                             }
                             Spacer()
+                            if item.actionType != .retrieve && item.isExpiringSoon() {
+                                Button {
+                                    renewInstallTarget = item
+                                    renewDaysInput = "30"
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "arrow.clockwise")
+                                        Text("Gia hạn")
+                                    }
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(FBTheme.red)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(FBTheme.redSoft)
+                                    .clipShape(Capsule())
+                                }
+                            }
+                            Button {
+                                detailInstallTarget = item
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "info.circle")
+                                    Text("Chi tiết")
+                                }
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(FBTheme.blue)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(FBTheme.blueSoft)
+                                .clipShape(Capsule())
+                            }
                             Button {
                                 UIPasteboard.general.string = item.activationMessage
                                 showToast("Đã copy tin kích hoạt", style: .success)
                             } label: {
                                 HStack(spacing: 3) {
                                     Image(systemName: "doc.on.doc")
-                                    Text("Copy")
+                                    Text("Copy tin")
                                 }
                                 .font(.system(size: 10.5, weight: .bold))
                                 .foregroundColor(FBTheme.green)
@@ -4346,6 +4608,9 @@ struct ContentView: View {
         editAddress = item.address
         editRoom = item.room ?? ""
         editEmail = item.email ?? ""
+        editStvId = item.internationalId ?? ""
+        editServiceId = mode == .switchService ? "" : (item.serviceId ?? "")
+        editAddRenewDays = ""
         editNote = mode == .retrieve ? "" : (item.note ?? "")
         editingInstallMode = mode
     }
@@ -4384,9 +4649,18 @@ struct ContentView: View {
                 showEditAlertDialog("Chưa chọn dịch vụ mới", "Hãy chọn 1 dịch vụ khác \(target.service.rawValue) để chuyển đổi.")
                 return
             }
+            let cleanSid = editServiceId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if editService != .international && cleanSid.isEmpty {
+                showEditBanner("Vui lòng nhập ID mới cho \(editService.rawValue).", style: .warning)
+                showEditAlertDialog("Thiếu ID dịch vụ mới", "Hãy nhập ID của \(editService.rawValue) thay cho ID cũ của \(target.service.rawValue).")
+                return
+            }
+            let cleanStv = editStvId.trimmingCharacters(in: .whitespacesAndNewlines)
             updated.actionType = .switchService
             updated.previousService = target.service
             updated.service = editService
+            updated.internationalId = cleanStv.isEmpty ? nil : cleanStv
+            updated.serviceId = editService == .international ? nil : cleanSid
             updated.note = trimmedNote.isEmpty ? nil : trimmedNote
             updated.installedAt = .now
 
@@ -4410,6 +4684,14 @@ struct ContentView: View {
             updated.room = r.isEmpty ? nil : r
             let e = editEmail.trimmingCharacters(in: .whitespacesAndNewlines)
             updated.email = e.isEmpty ? nil : e
+            if let addDays = Int(editAddRenewDays.filter { $0.isNumber }), addDays > 0 {
+                let now = Date()
+                let base = max(target.effectiveExpiryAt() ?? now, now)
+                let newExp = base.addingTimeInterval(Double(addDays) * 86_400)
+                let newRem = Int(ceil(newExp.timeIntervalSince(now) / 86_400))
+                updated.expiryAt = newExp
+                updated.expiryDays = "còn \(newRem) ngày"
+            }
             updated.note = trimmedNote.isEmpty ? nil : trimmedNote
         }
 
@@ -4523,6 +4805,32 @@ struct ContentView: View {
 
                         case .switchService:
                             editServiceGridBlock(label: "Chọn dịch vụ mới")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("ID STV")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(FBTheme.textPrimary)
+                                TextField("Nhập ID STV", text: $editStvId)
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 9)
+                                    .background(FBTheme.inputBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                if editService != .international {
+                                    Text("ID \(editService.rawValue) mới *")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(FBTheme.blue)
+                                    TextField("Nhập ID \(editService.rawValue) mới", text: $editServiceId)
+                                        .font(.system(size: 13, design: .monospaced))
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 9)
+                                        .background(FBTheme.inputBg)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
                             editNoteFieldBlock(label: "Ghi chú chuyển đổi (tùy chọn)", placeholder: "Nhập ghi chú chuyển dịch vụ…")
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -4588,6 +4896,18 @@ struct ContentView: View {
                                     .padding(.vertical, 9)
                                     .background(FBTheme.inputBg)
                                     .clipShape(RoundedRectangle(cornerRadius: 9))
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Gia hạn thêm (ngày) — hiện \(target.expiryDisplayText() ?? "chưa đặt")")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(FBTheme.textPrimary)
+                                TextField("VD: 30 (để trống nếu không đổi)", text: $editAddRenewDays)
+                                    .font(.system(size: 13))
+                                    .keyboardType(.numberPad)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 9)
+                                    .background(FBTheme.inputBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             editNoteFieldBlock(label: "Ghi chú thêm (tùy chọn)", placeholder: "Nhập ghi chú…")
                         }

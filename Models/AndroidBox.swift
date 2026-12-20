@@ -139,6 +139,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
     var email: String?
     var internationalId: String?
     var serviceId: String?
+    var expiryDays: String?
+    var expiryAt: Date?
     var note: String?
     var latitude: Double?
     var longitude: Double?
@@ -153,16 +155,70 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         return URL(string: "https://maps.google.com/?q=\(latitude),\(longitude)")
     }
 
+    func parsedInitialExpiryDays() -> Int? {
+        guard let raw = expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              let range = raw.range(of: #"\d+"#, options: .regularExpression) else { return nil }
+        let n = Int(raw[range])
+        return (n ?? -1) >= 0 ? n : nil
+    }
+
+    func effectiveExpiryAt() -> Date? {
+        if let expiryAt { return expiryAt }
+        guard let days = parsedInitialExpiryDays() else { return nil }
+        return installedAt.addingTimeInterval(Double(days) * 86_400)
+    }
+
+    func remainingExpiryDays(now: Date = .now) -> Int? {
+        guard let target = effectiveExpiryAt() else { return nil }
+        let diff = target.timeIntervalSince(now)
+        if diff <= 0 { return 0 }
+        return Int(ceil(diff / 86_400))
+    }
+
+    func isExpiringSoon(now: Date = .now) -> Bool {
+        guard let rem = remainingExpiryDays(now: now) else { return false }
+        return rem <= 3
+    }
+
+    func expiryDisplayText(now: Date = .now) -> String? {
+        guard let rem = remainingExpiryDays(now: now) else {
+            let trimmed = expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if rem <= 0 { return "Đã hết hạn" }
+        if rem <= 3 { return "Còn \(rem) ngày (sắp hết hạn)" }
+        return "Còn \(rem) ngày"
+    }
+
     var activationMessage: String {
         var tokens: [String] = []
         let svcKey: String
         switch service {
-        case .international: svcKey = "quốc tế"
-        case .japanese: svcKey = "nhật"
-        case .sakura: svcKey = "sakura"
+        case .international: svcKey = "stv"
+        case .japanese: svcKey = "itv"
+        case .sakura: svcKey = "stv(sakura)"
         case .newhome: svcKey = "newhome"
         }
-        tokens.append("kích hoạt dv \(svcKey)")
+        let actionPrefix: String
+        switch actionType {
+        case .newInstall:
+            actionPrefix = "lắp mới dv \(svcKey)"
+        case .switchService:
+            let prevKey: String
+            switch previousService {
+            case .international: prevKey = "stv"
+            case .japanese: prevKey = "itv"
+            case .sakura: prevKey = "stv(sakura)"
+            case .newhome: prevKey = "newhome"
+            case nil: prevKey = ""
+            }
+            actionPrefix = prevKey.isEmpty ? "đổi dịch vụ \(svcKey)" : "đổi dịch vụ \(prevKey) -> \(svcKey)"
+        case .retrieve:
+            actionPrefix = "thu hồi box dv \(svcKey)"
+        case .replaceFaulty:
+            actionPrefix = "thay thế box lỗi dv \(svcKey)"
+        }
+        tokens.append(actionPrefix)
         let macClean = macAddress
             .replacingOccurrences(of: ":", with: "")
             .replacingOccurrences(of: "-", with: "")
@@ -174,10 +230,15 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         }
         if service != .international,
            let sid = serviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            tokens.append("id \(svcKey): \(sid)")
+            let sidKey = service == .sakura ? "sakura" : (service == .japanese ? "itv" : "newhome"); tokens.append("id \(sidKey): \(sid)")
         }
         if let em = email?.trimmingCharacters(in: .whitespacesAndNewlines), !em.isEmpty {
             tokens.append("email: \(em)")
+        }
+        if let rem = remainingExpiryDays() {
+            tokens.append(rem <= 0 ? "đã hết hạn" : "còn \(rem) ngày")
+        } else if let ex = expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines), !ex.isEmpty {
+            tokens.append(ex)
         }
         if let n = note?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
             tokens.append(n)
@@ -191,7 +252,7 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, actionType, address, macAddress, oldMacAddress, service, previousService, room, email, internationalId, serviceId, note, latitude, longitude, installedAt
+        case id, actionType, address, macAddress, oldMacAddress, service, previousService, room, email, internationalId, serviceId, expiryDays, expiryAt, note, latitude, longitude, installedAt
     }
 
     init(
@@ -206,6 +267,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         email: String? = nil,
         internationalId: String? = nil,
         serviceId: String? = nil,
+        expiryDays: String? = nil,
+        expiryAt: Date? = nil,
         note: String? = nil,
         latitude: Double? = nil,
         longitude: Double? = nil,
@@ -222,6 +285,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         self.email = email
         self.internationalId = internationalId
         self.serviceId = serviceId
+        self.expiryDays = expiryDays
+        self.expiryAt = expiryAt
         self.note = note
         self.latitude = latitude
         self.longitude = longitude
@@ -241,6 +306,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         email = try c.decodeIfPresent(String.self, forKey: .email)
         internationalId = try c.decodeIfPresent(String.self, forKey: .internationalId)
         serviceId = try c.decodeIfPresent(String.self, forKey: .serviceId)
+        expiryDays = try c.decodeIfPresent(String.self, forKey: .expiryDays)
+        expiryAt = try c.decodeIfPresent(Date.self, forKey: .expiryAt)
         note = try c.decodeIfPresent(String.self, forKey: .note)
         latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
@@ -354,6 +421,7 @@ struct ParsedActivationMessage {
     var internationalId: String = ""
     var serviceId: String = ""
     var email: String = ""
+    var expiryDays: String = ""
     var note: String = ""
     var room: String = ""
     var address: String = ""
@@ -455,10 +523,11 @@ enum ActivationMessageParser {
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // Ghi chú dạng "còn 74 ngày stv"
-        var note = ""
+        // Hạn sử dụng dạng "còn 74 ngày stv"
+        var expiryDays = ""
+        let note = ""
         if let m = firstMatch(#"\b(còn\s+\d+\s*ngày(?:\s+(?!tầng|tang|phòng|phong|số|so|ngõ|ngo|ngách|ngach|đường|duong|phố|pho)[A-Za-z0-9À-ỹ]+){0,2})"#, in: work) {
-            note = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            expiryDays = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
@@ -476,6 +545,7 @@ enum ActivationMessageParser {
             internationalId: intlId,
             serviceId: serviceId,
             email: email,
+            expiryDays: expiryDays,
             note: note,
             room: room,
             address: address
