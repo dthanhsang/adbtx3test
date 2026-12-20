@@ -1,4 +1,6 @@
 import Foundation
+import AuthenticationServices
+import UIKit
 
 struct AndroidBox: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
@@ -826,5 +828,170 @@ final class DtsAuthStore: ObservableObject {
         if let data = try? JSONEncoder().encode(user) {
             UserDefaults.standard.set(data, forKey: userKey)
         }
+    }
+
+    private let firebaseApiKey = "AIzaSyCNUSzUGHwx95JL4JFTcLkd--ihWBRlqso"
+
+    private func mapAuthError(_ code: String) -> String {
+        if code.contains("EMAIL_EXISTS") { return "Email này đã được đăng ký" }
+        if code.contains("INVALID_EMAIL") { return "Email chưa đúng định dạng" }
+        if code.contains("WEAK_PASSWORD") { return "Mật khẩu cần tối thiểu 6 ký tự" }
+        if code.contains("EMAIL_NOT_FOUND") || code.contains("INVALID_PASSWORD") || code.contains("INVALID_LOGIN_CREDENTIALS") {
+            return "Email hoặc mật khẩu không đúng"
+        }
+        if code.contains("TOO_MANY_ATTEMPTS") { return "Thử quá nhiều lần, vui lòng đợi vài phút" }
+        if code.contains("OPERATION_NOT_ALLOWED") { return "Chưa bật đăng nhập Email/Mật khẩu trong hệ thống" }
+        return "Không thể kết nối (\(code))"
+    }
+
+    private func postIdentity(endpoint: String, body: [String: Any]) async -> (Bool, [String: Any]) {
+        guard let url = URL(string: "https://identitytoolkit.googleapis.com/v1/\(endpoint)?key=\(firebaseApiKey)") else {
+            return (false, ["error": ["message": "BAD_URL"]])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 12
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            return ((200...299).contains(status), json)
+        } catch {
+            return (false, ["error": ["message": error.localizedDescription]])
+        }
+    }
+
+    func registerRemote(name: String, email: String, password: String) async -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nm = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (em.split(separator: "@").first.map(String.init) ?? "Kỹ thuật viên")
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (ok, res) = await postIdentity(endpoint: "accounts:signUp", body: [
+            "email": em, "password": password, "returnSecureToken": true
+        ])
+        if !ok {
+            let err = (res["error"] as? [String: Any])?["message"] as? String ?? "ERROR"
+            return (false, mapAuthError(err))
+        }
+        if let token = res["idToken"] as? String, !token.isEmpty {
+            UserDefaults.standard.set(token, forKey: "dts_id_token_v1")
+            _ = await postIdentity(endpoint: "accounts:update", body: ["idToken": token, "displayName": nm])
+        }
+        if let rt = res["refreshToken"] as? String {
+            UserDefaults.standard.set(rt, forKey: "dts_refresh_token_v1")
+        }
+        setLoggedIn(DtsAccount(name: nm, email: em))
+        return (true, "Đăng ký thành công")
+    }
+
+    func loginRemote(email: String, password: String) async -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let (ok, res) = await postIdentity(endpoint: "accounts:signInWithPassword", body: [
+            "email": em, "password": password, "returnSecureToken": true
+        ])
+        if !ok {
+            let err = (res["error"] as? [String: Any])?["message"] as? String ?? "ERROR"
+            return (false, mapAuthError(err))
+        }
+        let nm = (res["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (em.split(separator: "@").first.map(String.init) ?? "Kỹ thuật viên")
+        if let token = res["idToken"] as? String { UserDefaults.standard.set(token, forKey: "dts_id_token_v1") }
+        if let rt = res["refreshToken"] as? String { UserDefaults.standard.set(rt, forKey: "dts_refresh_token_v1") }
+        setLoggedIn(DtsAccount(name: nm, email: em))
+        return (true, "Đăng nhập thành công")
+    }
+
+    func sendPasswordResetEmail(email: String) async -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard em.contains("@") else { return (false, "Vui lòng nhập email hợp lệ") }
+        let (ok, res) = await postIdentity(endpoint: "accounts:sendOobCode", body: [
+            "requestType": "PASSWORD_RESET", "email": em
+        ])
+        if !ok {
+            let err = (res["error"] as? [String: Any])?["message"] as? String ?? "ERROR"
+            return (false, mapAuthError(err))
+        }
+        return (true, "Đã gửi email khôi phục mật khẩu tới \(em). Hãy kiểm tra hộp thư (kể cả thư rác).")
+    }
+
+    private let googleClientID = "1080487133665-9g601775rlctnn4jl2t53hnjh2jfmldg.apps.googleusercontent.com"
+    private let googleReversedScheme = "com.googleusercontent.apps.1080487133665-9g601775rlctnn4jl2t53hnjh2jfmldg"
+
+    func signInWithGoogle() async -> (Bool, String) {
+        let redirectURI = "\(googleReversedScheme):/oauth2redirect"
+        var comps = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+        comps.queryItems = [
+            URLQueryItem(name: "client_id", value: googleClientID),
+            URLQueryItem(name: "redirect_uri", value: redirectURI),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "scope", value: "openid email profile")
+        ]
+        guard let authURL = comps.url else {
+            return (false, "Không tạo được liên kết đăng nhập Google")
+        }
+
+        let callbackURL: URL? = await withCheckedContinuation { cont in
+            let session = ASWebAuthenticationSession(url: authURL, callbackURLScheme: googleReversedScheme) { url, _ in
+                cont.resume(returning: url)
+            }
+            session.prefersEphemeralWebBrowserSession = false
+            session.presentationContextProvider = GoogleAuthPresentationAnchor.shared
+            if !session.start() {
+                cont.resume(returning: nil)
+            }
+        }
+
+        guard let cb = callbackURL,
+              let code = URLComponents(url: cb, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value,
+              !code.isEmpty else {
+            return (false, "Đã huỷ đăng nhập Google")
+        }
+
+        // Exchange authorization code for id_token
+        guard let tokenURL = URL(string: "https://oauth2.googleapis.com/token") else {
+            return (false, "Lỗi URL đổi token Google")
+        }
+        var req = URLRequest(url: tokenURL)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let encodedRedirect = redirectURI.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? redirectURI
+        req.httpBody = "code=\(code)&client_id=\(googleClientID)&redirect_uri=\(encodedRedirect)&grant_type=authorization_code".data(using: .utf8)
+
+        guard let (tokenData, _) = try? await URLSession.shared.data(for: req),
+              let tokenJson = try? JSONSerialization.jsonObject(with: tokenData) as? [String: Any],
+              let googleIdToken = tokenJson["id_token"] as? String else {
+            return (false, "Không lấy được token từ Google")
+        }
+
+        // Sign into Firebase Auth with Google id_token
+        let (ok, res) = await postIdentity(endpoint: "accounts:signInWithIdp", body: [
+            "postBody": "id_token=\(googleIdToken)&providerId=google.com",
+            "requestUri": "http://localhost",
+            "returnIdpCredential": true,
+            "returnSecureToken": true
+        ])
+        if !ok {
+            let err = (res["error"] as? [String: Any])?["message"] as? String ?? "ERROR"
+            return (false, mapAuthError(err))
+        }
+        let em = (res["email"] as? String) ?? "google-user@dts.local"
+        let nm = (res["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (em.split(separator: "@").first.map(String.init) ?? "Kỹ thuật viên")
+        if let token = res["idToken"] as? String { UserDefaults.standard.set(token, forKey: "dts_id_token_v1") }
+        if let rt = res["refreshToken"] as? String { UserDefaults.standard.set(rt, forKey: "dts_refresh_token_v1") }
+        setLoggedIn(DtsAccount(name: nm, email: em))
+        return (true, "Đăng nhập Google thành công")
+    }
+}
+
+final class GoogleAuthPresentationAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = GoogleAuthPresentationAnchor()
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow }) ?? ASPresentationAnchor()
     }
 }

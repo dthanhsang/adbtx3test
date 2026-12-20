@@ -5902,16 +5902,18 @@ private extension View {
                         }
 
                         Button {
-                            if authIsSignup {
-                                guard authPassword == authConfirmPassword else {
-                                    authError = "Mật khẩu nhập lại không khớp"
-                                    return
+                            if authIsSignup && authPassword != authConfirmPassword {
+                                authError = "Mật khẩu nhập lại không khớp"
+                                return
+                            }
+                            authError = ""
+                            Task {
+                                let (ok, msg) = authIsSignup
+                                    ? await authStore.registerRemote(name: authName, email: authEmail, password: authPassword)
+                                    : await authStore.loginRemote(email: authEmail, password: authPassword)
+                                await MainActor.run {
+                                    if !ok { authError = msg } else { authError = "" }
                                 }
-                                let (ok, msg) = authStore.register(name: authName, email: authEmail, password: authPassword)
-                                if !ok { authError = msg } else { authError = "" }
-                            } else {
-                                let (ok, msg) = authStore.login(email: authEmail, password: authPassword)
-                                if !ok { authError = msg } else { authError = "" }
                             }
                         } label: {
                             Text(authIsSignup ? "Đăng ký tài khoản" : "Đăng nhập")
@@ -5924,7 +5926,13 @@ private extension View {
                         }
 
                         Button {
-                            authStore.loginQuick(name: authName, email: authEmail.isEmpty ? "google-user@dts.local" : authEmail)
+                            authError = ""
+                            Task {
+                                let (ok, msg) = await authStore.signInWithGoogle()
+                                await MainActor.run {
+                                    if !ok { authError = msg }
+                                }
+                            }
                         } label: {
                             Text("Tiếp tục với Google")
                                 .font(.system(size: 13, weight: .semibold))
@@ -5968,9 +5976,14 @@ private extension View {
                                 .textInputAutocapitalization(.never)
                         }
                         Section {
-                            Button("Gửi mã xác nhận (6 số)") {
-                                let (ok, res) = authStore.requestResetOtp(email: forgotEmail)
-                                if ok { forgotStep = 2; forgotError = "" } else { forgotError = res }
+                            Button("Gửi email khôi phục mật khẩu") {
+                                Task {
+                                    let (ok, res) = await authStore.sendPasswordResetEmail(email: forgotEmail)
+                                    await MainActor.run {
+                                        forgotError = res
+                                        if ok { showForgotPasswordSheet = false }
+                                    }
+                                }
                             }
                         }
                     } else if forgotStep == 2 {

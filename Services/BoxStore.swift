@@ -409,7 +409,7 @@ final class BoxStore: ObservableObject {
         case .retrieve:
             summary = "Thu hồi box (trước đó: \(previous.service.rawValue))"
         case .reinstall:
-            return "Cài lại: \(item.service.rawValue) • \(item.macAddress)"
+            summary = "Cài lại: \(clean.service.rawValue) • \(clean.macAddress)"
         case .newInstall:
             summary = "Cập nhật thông tin (\(clean.service.rawValue))"
         }
