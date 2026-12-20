@@ -90,6 +90,7 @@ private enum PowerAction: String, Identifiable {
 private enum InstallSubTab: String, CaseIterable, Identifiable {
     case form = "Nhập mới"
     case list = "Danh sách"
+    case stock = "Kho"
     case team = "Nhóm"
 
     var id: String { rawValue }
@@ -246,6 +247,18 @@ private struct BoxMapPin: Identifiable {
     let installation: BoxInstallation?
 }
 
+private enum ActiveInstallSheet: Identifiable {
+    case detail(BoxInstallation)
+    case renew(BoxInstallation)
+
+    var id: String {
+        switch self {
+        case .detail(let item): return "detail_\(item.id.uuidString)"
+        case .renew(let item): return "renew_\(item.id.uuidString)"
+        }
+    }
+}
+
 struct ContentView: View {
     @StateObject private var store = BoxStore()
     @StateObject private var scanner = NetworkScanner()
@@ -326,8 +339,8 @@ struct ContentView: View {
     @State private var installInternationalId = ""
     @State private var installServiceId = ""
     @State private var installExpiryDays = ""
-    @State private var detailInstallTarget: BoxInstallation? = nil
-    @State private var renewInstallTarget: BoxInstallation? = nil
+    @State private var activeInstallSheet: ActiveInstallSheet? = nil
+    @State private var installActionType: InstallationActionType = .newInstall
     @State private var renewDaysInput: String = "30"
     @State private var editAddRenewDays: String = ""
     @State private var installDateFilter: Int = 0
@@ -341,6 +354,29 @@ struct ContentView: View {
     @State private var isScanningMAC = false
     @State private var showCameraPicker = false
     @State private var showPhotoPicker = false
+    @StateObject private var authStore = DtsAuthStore()
+    @StateObject private var warehouseStore = WarehouseStore()
+    @State private var authIsSignup = false
+    @State private var authName = ""
+    @State private var authEmail = ""
+    @State private var authPassword = ""
+    @State private var authConfirmPassword = ""
+    @State private var authShowPassword = false
+    @State private var authError = ""
+    @State private var showForgotPasswordSheet = false
+    @State private var forgotStep = 1
+    @State private var forgotEmail = ""
+    @State private var forgotOtp = ""
+    @State private var forgotNewPass = ""
+    @State private var forgotConfirmPass = ""
+    @State private var forgotError = ""
+    @State private var warehouseSearch = ""
+    @State private var warehouseFilter: WarehouseStatus? = nil
+    @State private var showWarehouseImportSheet = false
+    @State private var whMacInput = ""
+    @State private var whModelInput = "TX3 Mini 2/16"
+    @State private var whSourceInput = "Lô mới"
+    @State private var whNoteInput = ""
     @State private var installSubTab: InstallSubTab = .form
     @State private var installSearch = ""
     @State private var showADBMapPins = true
@@ -443,7 +479,7 @@ struct ContentView: View {
                 return BoxMapPin(
                     id: inst.id,
                     coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
-                    title: inst.room?.isEmpty == false ? "\(inst.room!) · \(inst.macAddress.suffix(5))" : String(inst.macAddress.suffix(8)),
+                    title: { if let r = inst.room, !r.isEmpty { return "\(r) · \(inst.macAddress.suffix(5))" }; return String(inst.macAddress.suffix(8)) }(),
                     color: FBTheme.amber,
                     adbBox: nil,
                     installation: inst
@@ -454,6 +490,14 @@ struct ContentView: View {
     }
 
     var body: some View {
+        if !authStore.isLoggedIn {
+            authGateView
+        } else {
+            mainAppBody
+        }
+    }
+
+    private var mainAppBody: some View {
         ZStack(alignment: .bottom) {
             LinearGradient(
                 colors: [FBTheme.canvas, FBTheme.canvasAccent, FBTheme.canvas],
@@ -466,7 +510,7 @@ struct ContentView: View {
                 headerBar
 
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    VStack(spacing: 12) {
                         switch selectedTab {
                         case .connect:
                             connectTabContent
@@ -517,107 +561,110 @@ struct ContentView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: selectedInstallForAction?.id)
         .ignoresSafeArea(.container, edges: .bottom)
         .preferredColorScheme(isDarkMode ? .dark : .light)
-        .sheet(item: $renewInstallTarget) { target in
-            NavigationView {
-                Form {
-                    Section("Trạng thái hiện tại") {
-                        LabeledContent("MAC", value: target.macAddress)
-                        LabeledContent("Hạn sử dụng", value: target.expiryDisplayText() ?? "Chưa đặt")
-                    }
-                    Section("Gia hạn thêm (ngày)") {
-                        HStack(spacing: 8) {
-                            ForEach([30, 90, 180, 365], id: \.self) { d in
-                                Button("+\(d)") { renewDaysInput = "\(d)" }
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(renewDaysInput == "\(d)" ? .white : FBTheme.blue)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(renewDaysInput == "\(d)" ? FBTheme.blue : FBTheme.blueSoft)
-                                    .clipShape(Capsule())
+        .sheet(item: $activeInstallSheet) { sheet in
+            switch sheet {
+            case .renew(let target):
+                NavigationView {
+                    Form {
+                        Section("Trạng thái hiện tại") {
+                            LabeledContent("MAC", value: target.macAddress)
+                            LabeledContent("Hạn sử dụng", value: target.expiryDisplayText() ?? "Chưa đặt")
+                        }
+                        Section("Gia hạn thêm (ngày)") {
+                            HStack(spacing: 8) {
+                                ForEach([30, 90, 180, 365], id: \.self) { d in
+                                    Button("+\(d)") { renewDaysInput = "\(d)" }
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(renewDaysInput == "\(d)" ? .white : FBTheme.blue)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(renewDaysInput == "\(d)" ? FBTheme.blue : FBTheme.blueSoft)
+                                        .clipShape(Capsule())
+                                }
                             }
+                            TextField("Nhập số ngày gia hạn thêm", text: $renewDaysInput)
+                                .keyboardType(.numberPad)
                         }
-                        TextField("Nhập số ngày gia hạn thêm", text: $renewDaysInput)
-                            .keyboardType(.numberPad)
-                    }
-                    Section {
-                        Button("Xác nhận gia hạn") {
-                            let clean = renewDaysInput.filter { $0.isNumber }
-                            guard let addDays = Int(clean), addDays > 0 else {
-                                showToast("Nhập số ngày gia hạn hợp lệ (> 0)", style: .info)
-                                return
+                        Section {
+                            Button("Xác nhận gia hạn") {
+                                let clean = renewDaysInput.filter { $0.isNumber }
+                                guard let rawDays = Int(clean), rawDays > 0 else {
+                                    showToast("Nhập số ngày gia hạn hợp lệ (> 0)", style: .info)
+                                    return
+                                }
+                                let addDays = min(rawDays, 3650)
+                                let now = Date()
+                                let base = max(target.effectiveExpiryAt() ?? now, now)
+                                let newExp = base.addingTimeInterval(Double(addDays) * 86_400)
+                                let newRem = Int(ceil(newExp.timeIntervalSince(now) / 86_400))
+                                var updated = target
+                                updated.expiryAt = newExp
+                                updated.expiryDays = "còn \(newRem) ngày"
+                                store.currentActorName = teamSync.effectiveActorName
+                                store.updateInstallation(updated)
+                                if teamSync.isInTeam {
+                                    teamSync.markPendingSync()
+                                    Task { _ = await teamSync.syncNow(store: store, silent: true) }
+                                }
+                                showToast("Đã gia hạn +\(addDays) ngày (tổng còn \(newRem) ngày)", style: .success)
+                                activeInstallSheet = nil
                             }
-                            let now = Date()
-                            let base = max(target.effectiveExpiryAt() ?? now, now)
-                            let newExp = base.addingTimeInterval(Double(addDays) * 86_400)
-                            let newRem = Int(ceil(newExp.timeIntervalSince(now) / 86_400))
-                            var updated = target
-                            updated.expiryAt = newExp
-                            updated.expiryDays = "còn \(newRem) ngày"
-                            store.currentActorName = teamSync.effectiveActorName
-                            store.updateInstallation(updated)
-                            if teamSync.isInTeam {
-                                teamSync.markPendingSync()
-                                Task { _ = await teamSync.syncNow(store: store, silent: true) }
-                            }
-                            showToast("Đã gia hạn +\(addDays) ngày (tổng còn \(newRem) ngày)", style: .success)
-                            renewInstallTarget = nil
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(FBTheme.blue)
                         }
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(FBTheme.blue)
                     }
-                }
-                .navigationTitle("Gia hạn Box")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Huỷ") { renewInstallTarget = nil }
-                    }
-                }
-            }
-        }
-        .sheet(item: $detailInstallTarget) { item in
-            NavigationView {
-                List {
-                    Section("Thông tin Box") {
-                        LabeledContent("Tác vụ", value: item.actionType.rawValue)
-                        LabeledContent("Ngày giờ", value: item.installedAt.formatted(date: .numeric, time: .standard))
-                        LabeledContent("MAC", value: item.macAddress)
-                        if let old = item.oldMacAddress, !old.isEmpty { LabeledContent("MAC cũ", value: old) }
-                        LabeledContent("Dịch vụ", value: item.service.rawValue)
-                        if let prev = item.previousService { LabeledContent("Dịch vụ cũ", value: prev.rawValue) }
-                        if let iid = item.internationalId, !iid.isEmpty { LabeledContent("ID STV", value: iid) }
-                        if let sid = item.serviceId, !sid.isEmpty { LabeledContent("ID \(item.service.rawValue)", value: sid) }
-                        if let exText = item.expiryDisplayText() {
-                            LabeledContent("Hạn sử dụng", value: exText)
-                                .foregroundColor(item.isExpiringSoon() ? FBTheme.red : FBTheme.green)
-                        }
-                        if let expDate = item.effectiveExpiryAt() {
-                            LabeledContent("Mốc hết hạn", value: expDate.formatted(date: .numeric, time: .shortened))
-                        }
-                        if let em = item.email, !em.isEmpty { LabeledContent("Email AirDroid", value: em) }
-                    }
-                    Section("Vị trí & Ghi chú") {
-                        if let r = item.room, !r.isEmpty { LabeledContent("Phòng / Tầng", value: r) }
-                        LabeledContent("Địa chỉ", value: item.address)
-                        if let lat = item.latitude, let lon = item.longitude {
-                            LabeledContent("GPS", value: String(format: "%.6f, %.6f", lat, lon))
-                        }
-                        if let n = item.note, !n.isEmpty { LabeledContent("Ghi chú", value: n) }
-                    }
-                    Section {
-                        Button {
-                            UIPasteboard.general.string = item.activationMessage
-                            showToast("Đã copy tin \(item.actionType.rawValue.lowercased())", style: .success)
-                        } label: {
-                            Label("Copy tin theo tác vụ", systemImage: "doc.on.doc")
+                    .navigationTitle("Gia hạn Box")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Huỷ") { activeInstallSheet = nil }
                         }
                     }
                 }
-                .navigationTitle("Chi tiết Box")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Đóng") { detailInstallTarget = nil }
+            case .detail(let item):
+                NavigationView {
+                    List {
+                        Section("Thông tin Box") {
+                            LabeledContent("Tác vụ", value: item.actionType.rawValue)
+                            LabeledContent("Ngày giờ", value: item.installedAt.formatted(date: .numeric, time: .standard))
+                            LabeledContent("MAC", value: item.macAddress)
+                            if let old = item.oldMacAddress, !old.isEmpty { LabeledContent("MAC cũ", value: old) }
+                            LabeledContent("Dịch vụ", value: item.service.rawValue)
+                            if let prev = item.previousService { LabeledContent("Dịch vụ cũ", value: prev.rawValue) }
+                            if let iid = item.internationalId, !iid.isEmpty { LabeledContent("ID STV", value: iid) }
+                            if let sid = item.serviceId, !sid.isEmpty { LabeledContent("ID \(item.service.rawValue)", value: sid) }
+                            if let exText = item.expiryDisplayText() {
+                                LabeledContent("Hạn sử dụng", value: exText)
+                                    .foregroundColor(item.isExpiringSoon() ? FBTheme.red : FBTheme.green)
+                            }
+                            if let expDate = item.effectiveExpiryAt() {
+                                LabeledContent("Mốc hết hạn", value: expDate.formatted(date: .numeric, time: .shortened))
+                            }
+                            if let em = item.email, !em.isEmpty { LabeledContent("Email AirDroid", value: em) }
+                        }
+                        Section("Vị trí & Ghi chú") {
+                            if let r = item.room, !r.isEmpty { LabeledContent("Phòng / Tầng", value: r) }
+                            LabeledContent("Địa chỉ", value: item.address)
+                            if let lat = item.latitude, let lon = item.longitude {
+                                LabeledContent("GPS", value: String(format: "%.6f, %.6f", lat, lon))
+                            }
+                            if let n = item.note, !n.isEmpty { LabeledContent("Ghi chú", value: n) }
+                        }
+                        Section {
+                            Button {
+                                UIPasteboard.general.string = item.activationMessage
+                                showToast("Đã copy tin \(item.actionType.rawValue.lowercased())", style: .success)
+                            } label: {
+                                Label("Copy tin theo tác vụ", systemImage: "doc.on.doc")
+                            }
+                        }
+                    }
+                    .navigationTitle("Chi tiết Box")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Đóng") { activeInstallSheet = nil }
+                        }
                     }
                 }
             }
@@ -3594,10 +3641,22 @@ struct ContentView: View {
     private func commitInstallation(_ item: BoxInstallation) {
         store.currentActorName = teamSync.effectiveActorName
         store.addInstallation(item)
+        var whNote = ""
+        if item.actionType == .newInstall {
+            let loc = [item.room, item.address].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " - ")
+            if warehouseStore.markInstalledIfInWarehouse(item.macAddress, locationNote: loc) {
+                whNote = " (Đã tự trừ 1 box khỏi kho)"
+            }
+        } else if item.actionType == .retrieve {
+            if warehouseStore.recallToStock(item.macAddress) {
+                whNote = " (Đã thu hồi về lại kho)"
+            }
+        }
         if teamSync.isInTeam {
             teamSync.markPendingSync()
             Task { _ = await teamSync.syncNow(store: store, silent: true) }
         }
+        installActionType = .newInstall
         installRoom = ""
         installMAC = ""
         installOldMAC = ""
@@ -3606,7 +3665,7 @@ struct ContentView: View {
         installServiceId = ""
         installExpiryDays = ""
         installNote = ""
-        showNotice("Đã lưu \(item.actionType.rawValue)", "MAC \(item.macAddress) (\(item.service.rawValue)) đã lưu vào máy.", style: .success)
+        showNotice("Đã lưu \(item.actionType.rawValue)", "MAC \(item.macAddress) (\(item.service.rawValue)) đã lưu vào máy.\(whNote)", style: .success)
     }
 
     private func saveNewInstallation() {
@@ -3622,7 +3681,7 @@ struct ContentView: View {
             return
         }
         let item = BoxInstallation(
-            actionType: .newInstall,
+            actionType: installActionType,
             address: addr,
             macAddress: mac,
             oldMacAddress: nil,
@@ -3664,7 +3723,7 @@ struct ContentView: View {
         HStack(spacing: 6) {
             ForEach(InstallSubTab.allCases) { sub in
                 let active = installSubTab == sub
-                let label = sub == .list ? "Danh sách (\(store.installations.count))" : sub.rawValue
+                let label = sub == .list ? "Danh sách (\(store.installations.count))" : (sub == .stock ? "Kho (\(warehouseStore.inStockCount))" : sub.rawValue)
                 Button {
                     hideKeyboard()
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -3693,6 +3752,8 @@ struct ContentView: View {
             installFormSection
         } else if installSubTab == .list {
             installListAndExportSection
+        } else if installSubTab == .stock {
+            warehouseSectionView
         } else {
             teamSyncCard
         }
@@ -3729,9 +3790,12 @@ struct ContentView: View {
                         if installPasteRaw.isEmpty { installPasteRaw = raw }
                         let p = ActivationMessageParser.parse(raw)
                         var filled: [String] = []
+                        installActionType = p.actionType
+                        if p.actionType == .reinstall { filled.append("Cài lại") }
                         if let svc = p.service { installService = svc; filled.append(svc.rawValue) }
                         if !p.mac.isEmpty { installMAC = p.mac; filled.append("MAC") }
-                        if !p.internationalId.isEmpty { installInternationalId = p.internationalId; filled.append("ID STV") }
+                        installInternationalId = p.internationalId
+                        if !p.internationalId.isEmpty { filled.append("ID STV") }
                         if !p.serviceId.isEmpty { installServiceId = p.serviceId; filled.append("ID DV") }
                         if !p.email.isEmpty { installEmail = p.email; filled.append("Email") }
                         if !p.expiryDays.isEmpty { installExpiryDays = p.expiryDays; filled.append("Hạn SD") }
@@ -3892,7 +3956,26 @@ struct ContentView: View {
 
             // Dịch vụ chạy (4 dịch vụ)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Dịch vụ chạy")
+                Text("Tác vụ")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(FBTheme.textSecondary)
+                HStack(spacing: 8) {
+                    ForEach([InstallationActionType.newInstall, InstallationActionType.reinstall]) { act in
+                        let active = installActionType == act
+                        Button {
+                            installActionType = act
+                        } label: {
+                            Text(act.rawValue)
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(active ? .white : FBTheme.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(active ? FBTheme.green : FBTheme.inputBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                                Text("Dịch vụ chạy")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(FBTheme.textSecondary)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -4294,7 +4377,7 @@ struct ContentView: View {
                             Spacer()
                             if item.actionType != .retrieve && item.isExpiringSoon() {
                                 Button {
-                                    renewInstallTarget = item
+                                    activeInstallSheet = .renew(item)
                                     renewDaysInput = "30"
                                 } label: {
                                     HStack(spacing: 3) {
@@ -4310,7 +4393,7 @@ struct ContentView: View {
                                 }
                             }
                             Button {
-                                detailInstallTarget = item
+                                activeInstallSheet = .detail(item)
                             } label: {
                                 HStack(spacing: 3) {
                                     Image(systemName: "info.circle")
@@ -5534,6 +5617,24 @@ struct ContentView: View {
 
     @ViewBuilder
     private var aboutTabContent: some View {
+        HStack(spacing: 10) {
+            Circle().fill(FBTheme.blue).frame(width: 38, height: 38)
+                .overlay(Image(systemName: "person.fill").foregroundColor(.white))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(authStore.currentUser?.name ?? "Tài khoản").font(.system(size: 14, weight: .bold)).foregroundColor(FBTheme.textPrimary)
+                Text(authStore.currentUser?.email ?? "").font(.system(size: 11)).foregroundColor(FBTheme.textSecondary)
+            }
+            Spacer()
+            Button("Đăng xuất") { authStore.logout() }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(FBTheme.red)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(FBTheme.redSoft).clipShape(Capsule())
+        }
+        .padding(12)
+        .background(FBTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+
         VStack(spacing: 10) {
             ZStack {
                 Circle()
@@ -5717,4 +5818,375 @@ private extension View {
             )
             .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
     }
+
+    // MARK: - Màn hình Đăng nhập / Tạo tài khoản / Quên mật khẩu (Dark Mode)
+
+    private var authGateView: some View {
+        ZStack {
+            Color(red: 11/255, green: 17/255, blue: 32/255).ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(Color(red: 37/255, green: 99/255, blue: 235/255))
+                            .frame(width: 48, height: 48)
+                            .overlay(Image(systemName: "tv.fill").font(.system(size: 22)).foregroundColor(.white))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("DTS Box").font(.system(size: 22, weight: .heavy)).foregroundColor(.white)
+                            Text("Quản lý kho & lắp đặt thiết bị").font(.system(size: 12)).foregroundColor(Color.white.opacity(0.65))
+                        }
+                    }
+                    .padding(.top, 24)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(authIsSignup ? "Tạo tài khoản" : "Đăng nhập")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(.white)
+
+                        if authIsSignup {
+                            TextField("Họ và tên", text: $authName)
+                                .padding(12)
+                                .background(Color(red: 15/255, green: 23/255, blue: 42/255))
+                                .foregroundColor(.white)
+                                .cornerRadius(12)
+                        }
+
+                        TextField("Email", text: $authEmail)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(Color(red: 15/255, green: 23/255, blue: 42/255))
+                            .foregroundColor(.white)
+                            .cornerRadius(12)
+
+                        HStack {
+                            if authShowPassword {
+                                TextField("Mật khẩu", text: $authPassword).foregroundColor(.white)
+                            } else {
+                                SecureField("Mật khẩu", text: $authPassword).foregroundColor(.white)
+                            }
+                            Button { authShowPassword.toggle() } label: {
+                                Image(systemName: authShowPassword ? "eye.slash" : "eye").foregroundColor(.gray)
+                            }
+                        }
+                        .padding(12)
+                        .background(Color(red: 15/255, green: 23/255, blue: 42/255))
+                        .cornerRadius(12)
+
+                        if authIsSignup {
+                            SecureField("Nhập lại mật khẩu", text: $authConfirmPassword)
+                                .foregroundColor(.white)
+                                .padding(12)
+                                .background(Color(red: 15/255, green: 23/255, blue: 42/255))
+                                .cornerRadius(12)
+                        } else {
+                            HStack {
+                                Spacer()
+                                Button("Quên mật khẩu?") {
+                                    forgotStep = 1
+                                    forgotEmail = authEmail
+                                    forgotOtp = ""
+                                    forgotNewPass = ""
+                                    forgotConfirmPass = ""
+                                    forgotError = ""
+                                    showForgotPasswordSheet = true
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(red: 96/255, green: 165/255, blue: 250/255))
+                            }
+                        }
+
+                        if !authError.isEmpty {
+                            Text(authError).font(.system(size: 12, weight: .semibold)).foregroundColor(FBTheme.red)
+                        }
+
+                        Button {
+                            if authIsSignup {
+                                guard authPassword == authConfirmPassword else {
+                                    authError = "Mật khẩu nhập lại không khớp"
+                                    return
+                                }
+                                let (ok, msg) = authStore.register(name: authName, email: authEmail, password: authPassword)
+                                if !ok { authError = msg } else { authError = "" }
+                            } else {
+                                let (ok, msg) = authStore.login(email: authEmail, password: authPassword)
+                                if !ok { authError = msg } else { authError = "" }
+                            }
+                        } label: {
+                            Text(authIsSignup ? "Đăng ký tài khoản" : "Đăng nhập")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Color(red: 37/255, green: 99/255, blue: 235/255))
+                                .cornerRadius(14)
+                        }
+
+                        Button {
+                            authStore.loginQuick(name: authName, email: authEmail.isEmpty ? "google-user@dts.local" : authEmail)
+                        } label: {
+                            Text("Tiếp tục với Google")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color(red: 15/255, green: 23/255, blue: 42/255))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                                .cornerRadius(14)
+                        }
+                    }
+                    .padding(18)
+                    .background(Color(red: 19/255, green: 28/255, blue: 46/255))
+                    .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color(red: 34/255, green: 48/255, blue: 74/255), lineWidth: 1))
+                    .cornerRadius(24)
+
+                    HStack {
+                        Spacer()
+                        Text(authIsSignup ? "Đã có tài khoản?" : "Chưa có tài khoản?")
+                            .font(.system(size: 13)).foregroundColor(Color.white.opacity(0.65))
+                        Button(authIsSignup ? "Đăng nhập" : "Tạo tài khoản") {
+                            authIsSignup.toggle()
+                            authError = ""
+                        }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(Color(red: 96/255, green: 165/255, blue: 250/255))
+                        Spacer()
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showForgotPasswordSheet) {
+            NavigationView {
+                Form {
+                    if forgotStep == 1 {
+                        Section("Nhập email tài khoản") {
+                            TextField("Email", text: $forgotEmail)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                        }
+                        Section {
+                            Button("Gửi mã xác nhận (6 số)") {
+                                let (ok, res) = authStore.requestResetOtp(email: forgotEmail)
+                                if ok { forgotStep = 2; forgotError = "" } else { forgotError = res }
+                            }
+                        }
+                    } else if forgotStep == 2 {
+                        Section("Xác minh mã OTP") {
+                            Text("Mã thử nghiệm: \(authStore.lastOtpCode)")
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .foregroundColor(.green)
+                            TextField("Nhập 6 chữ số", text: $forgotOtp).keyboardType(.numberPad)
+                        }
+                        Section {
+                            Button("Xác nhận mã") {
+                                if authStore.verifyResetOtp(forgotOtp) {
+                                    forgotStep = 3; forgotError = ""
+                                } else {
+                                    forgotError = "Mã xác nhận không đúng"
+                                }
+                            }
+                        }
+                    } else {
+                        Section("Đặt mật khẩu mới") {
+                            SecureField("Mật khẩu mới (≥ 6 ký tự)", text: $forgotNewPass)
+                            SecureField("Nhập lại mật khẩu mới", text: $forgotConfirmPass)
+                        }
+                        Section {
+                            Button("Lưu mật khẩu mới") {
+                                guard forgotNewPass == forgotConfirmPass else {
+                                    forgotError = "Mật khẩu nhập lại không khớp"; return
+                                }
+                                let (ok, res) = authStore.resetPassword(email: forgotEmail, newPassword: forgotNewPass)
+                                if ok { showForgotPasswordSheet = false } else { forgotError = res }
+                            }
+                        }
+                    }
+                    if !forgotError.isEmpty {
+                        Section { Text(forgotError).foregroundColor(.red) }
+                    }
+                }
+                .navigationTitle("Khôi phục mật khẩu")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Huỷ") { showForgotPasswordSheet = false }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Kho Box (tự trừ khi Lắp đặt mới)
+
+    private var warehouseSectionView: some View {
+        let filtered = warehouseStore.boxes.filter { b in
+            (warehouseFilter == nil || b.status == warehouseFilter) &&
+            (warehouseSearch.trimmingCharacters(in: .whitespaces).isEmpty ||
+             b.mac.localizedCaseInsensitiveContains(warehouseSearch) ||
+             b.model.localizedCaseInsensitiveContains(warehouseSearch) ||
+             b.note.localizedCaseInsensitiveContains(warehouseSearch))
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Kho Box").font(.system(size: 16, weight: .bold)).foregroundColor(FBTheme.textPrimary)
+                        Text("Tự trừ kho khi lưu ca Lắp đặt mới").font(.system(size: 11)).foregroundColor(FBTheme.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        whMacInput = ""
+                        whNoteInput = ""
+                        showWarehouseImportSheet = true
+                    } label: {
+                        Label("Nhập kho", systemImage: "plus.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(FBTheme.green).clipShape(Capsule())
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    warehouseKpi("Tổng", warehouseStore.totalCount, FBTheme.textPrimary)
+                    warehouseKpi("Trong kho", warehouseStore.inStockCount, FBTheme.green)
+                    warehouseKpi("Mang đi", warehouseStore.carriedCount, FBTheme.amber)
+                    warehouseKpi("Đã lắp", warehouseStore.installedCount, FBTheme.blue)
+                }
+
+                TextField("Tìm MAC, dòng box, ghi chú…", text: $warehouseSearch)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(FBTheme.inputBg)
+                    .cornerRadius(8)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        warehouseFilterChip(nil, "Tất cả")
+                        warehouseFilterChip(.inStock, "Trong kho")
+                        warehouseFilterChip(.carried, "Mang đi")
+                        warehouseFilterChip(.installed, "Đã lắp")
+                    }
+                }
+            }
+            .padding(12)
+            .background(FBTheme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+
+            if filtered.isEmpty {
+                Text("Chưa có box nào khớp bộ lọc. Bấm \"Nhập kho\" để thêm MAC mới.")
+                    .font(.system(size: 12)).foregroundColor(FBTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 16)
+            } else {
+                ForEach(filtered) { b in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(b.mac).font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(FBTheme.textPrimary)
+                                Text("\(b.model) • \(b.source)").font(.system(size: 11)).foregroundColor(FBTheme.textSecondary)
+                            }
+                            Spacer()
+                            Text(b.status.rawValue)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(b.status == .inStock ? FBTheme.green : (b.status == .carried ? FBTheme.amber : (b.status == .installed ? FBTheme.blue : FBTheme.red)))
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(FBTheme.inputBg).clipShape(Capsule())
+                        }
+                        if !b.note.isEmpty {
+                            Text(b.note).font(.system(size: 11)).foregroundColor(FBTheme.textSecondary)
+                        }
+                        HStack(spacing: 8) {
+                            if b.status == .inStock {
+                                Button("Mang đi") {
+                                    warehouseStore.setStatus(id: b.id, status: .carried)
+                                    showToast("Đã chuyển sang Mang đi: \(b.mac)", style: .info)
+                                }.font(.system(size: 11, weight: .bold)).foregroundColor(FBTheme.amber)
+                                Button("Lắp box này") {
+                                    installMAC = b.mac
+                                    installActionType = .newInstall
+                                    installSubTab = .form
+                                    showToast("Đã chọn MAC từ kho", style: .info)
+                                }.font(.system(size: 11, weight: .bold)).foregroundColor(FBTheme.blue)
+                            } else {
+                                Button(b.status == .installed ? "Thu hồi về kho" : "Trả về kho") {
+                                    warehouseStore.setStatus(id: b.id, status: .inStock)
+                                    showToast("Đã đưa về Trong kho: \(b.mac)", style: .success)
+                                }.font(.system(size: 11, weight: .bold)).foregroundColor(FBTheme.green)
+                                if b.status == .carried {
+                                    Button("Lắp đặt") {
+                                        installMAC = b.mac
+                                        installActionType = .newInstall
+                                        installSubTab = .form
+                                    }.font(.system(size: 11, weight: .bold)).foregroundColor(FBTheme.blue)
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                warehouseStore.deleteBox(id: b.id)
+                                showToast("Đã xoá box khỏi kho", style: .info)
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 12)).foregroundColor(FBTheme.textSecondary)
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(FBTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+        .sheet(isPresented: $showWarehouseImportSheet) {
+            NavigationView {
+                Form {
+                    Section("Thông tin Box nhập kho") {
+                        TextField("MAC Address (F2:24:F1:...)", text: $whMacInput)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.characters)
+                        TextField("Dòng box", text: $whModelInput)
+                        TextField("Nguồn / Lô nhập", text: $whSourceInput)
+                        TextField("Ghi chú", text: $whNoteInput)
+                    }
+                    Section {
+                        Button("Thêm vào kho (+1)") {
+                            let (ok, msg) = warehouseStore.importBox(mac: whMacInput, model: whModelInput, source: whSourceInput, note: whNoteInput)
+                            showToast(msg, style: ok ? .success : .error)
+                            if ok { showWarehouseImportSheet = false }
+                        }
+                    }
+                }
+                .navigationTitle("Nhập kho Box")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Huỷ") { showWarehouseImportSheet = false }
+                    }
+                }
+            }
+        }
+    }
+
+    private func warehouseKpi(_ label: String, _ value: Int, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text("\(value)").font(.system(size: 15, weight: .heavy)).foregroundColor(color)
+            Text(label).font(.system(size: 10)).foregroundColor(FBTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(FBTheme.inputBg)
+        .cornerRadius(10)
+    }
+
+    private func warehouseFilterChip(_ status: WarehouseStatus?, _ title: String) -> some View {
+        let active = warehouseFilter == status
+        return Button(title) { warehouseFilter = status }
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(active ? .white : FBTheme.textSecondary)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(active ? FBTheme.blue : FBTheme.inputBg)
+            .clipShape(Capsule())
+    }
+
 }

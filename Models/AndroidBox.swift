@@ -123,6 +123,7 @@ enum InstallationActionType: String, CaseIterable, Identifiable, Codable {
     case retrieve = "Thu hồi box"
     case replaceFaulty = "Thay thế box lỗi"
     case switchService = "Chuyển đổi dịch vụ"
+    case reinstall = "Cài lại"
 
     var id: String { rawValue }
 }
@@ -159,7 +160,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         guard let raw = expiryDays?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
               let range = raw.range(of: #"\d+"#, options: .regularExpression) else { return nil }
         let n = Int(raw[range])
-        return (n ?? -1) >= 0 ? n : nil
+        guard let n, n >= 0, n <= 36_500 else { return nil }
+        return n
     }
 
     func effectiveExpiryAt() -> Date? {
@@ -172,7 +174,9 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
         guard let target = effectiveExpiryAt() else { return nil }
         let diff = target.timeIntervalSince(now)
         if diff <= 0 { return 0 }
-        return Int(ceil(diff / 86_400))
+        let d = ceil(diff / 86_400)
+        guard d.isFinite, d >= 0, d <= 36_500 else { return 0 }
+        return Int(d)
     }
 
     func isExpiringSoon(now: Date = .now) -> Bool {
@@ -217,6 +221,8 @@ struct BoxInstallation: Identifiable, Codable, Hashable {
             actionPrefix = "thu hồi box dv \(svcKey)"
         case .replaceFaulty:
             actionPrefix = "thay thế box lỗi dv \(svcKey)"
+        case .reinstall:
+            actionPrefix = "cài lại dv \(svcKey)"
         }
         tokens.append(actionPrefix)
         let macClean = macAddress
@@ -416,6 +422,7 @@ struct ADBLogEntry: Identifiable {
 }
 
 struct ParsedActivationMessage {
+    var actionType: InstallationActionType = .newInstall
     var service: BoxServiceType? = nil
     var mac: String = ""
     var internationalId: String = ""
@@ -452,9 +459,21 @@ enum ActivationMessageParser {
     static func parse(_ raw: String) -> ParsedActivationMessage {
         var work = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let low = work.lowercased()
-        var service: BoxServiceType? = nil
 
-        // 1. Ưu tiên dịch vụ trong ngoặc đơn: VD stv(sakura), itv(nhật)
+        // 0. Tác vụ
+        var actionType: InstallationActionType = .newInstall
+        if firstMatch(#"\b(cài\s*lại|cai\s*lai)\b"#, in: low) != nil {
+            actionType = .reinstall
+        } else if firstMatch(#"\b(thu\s*hồi|thu\s*hoi)\b"#, in: low) != nil {
+            actionType = .retrieve
+        } else if firstMatch(#"\b(đổi\s*dịch\s*vụ|doi\s*dich\s*vu|chuyển\s*dịch\s*vụ|chuyen\s*dich\s*vu)\b"#, in: low) != nil {
+            actionType = .switchService
+        } else if firstMatch(#"\b(thay\s*thế|thay\s*the|đổi\s*box|doi\s*box)\b"#, in: low) != nil {
+            actionType = .replaceFaulty
+        }
+
+        // 1. Ưu tiên dịch vụ trong dấu ngoặc đơn: stv(itv), stv(sakura)
+        var service: BoxServiceType? = nil
         if let m = firstMatch(#"\(([^)]+)\)"#, in: low) {
             let inner = m.group1
             if inner.contains("sakura") { service = .sakura }
@@ -463,19 +482,19 @@ enum ActivationMessageParser {
             else if inner.contains("quốc tế") || inner.contains("quoc te") || inner.contains("qt") || inner.contains("international") { service = .international }
         }
 
-        // 2. Xác định theo nhãn id <dịch vụ>
+        // 2. Nhãn id <dịch vụ>
         if service == nil {
             if firstMatch(#"\bid\s*sakura\b"#, in: low) != nil { service = .sakura }
             else if firstMatch(#"\bid\s*(?:itv|nhật|nhat|japan)\b"#, in: low) != nil { service = .japanese }
             else if firstMatch(#"\bid\s*newhome\b"#, in: low) != nil { service = .newhome }
         }
 
-        // 3. Từ khóa dịch vụ (itv = truyền hình nhật)
+        // 3. Từ khóa dịch vụ
         if service == nil {
             if low.contains("sakura") { service = .sakura }
             else if low.contains("newhome") || low.contains("new home") { service = .newhome }
-            else if low.contains("truyền hình nhật") || low.contains("truyen hinh nhat")
-                        || firstMatch(#"\bitv\b"#, in: low) != nil
+            else if firstMatch(#"\bitv\b"#, in: low) != nil
+                        || low.contains("truyền hình nhật") || low.contains("truyen hinh nhat")
                         || low.contains("nhật") || low.contains("nhat") || low.contains("japan") {
                 service = .japanese
             } else if low.contains("quốc tế") || low.contains("quoc te") || low.contains("international") {
@@ -483,11 +502,25 @@ enum ActivationMessageParser {
             }
         }
 
-        // Xóa cụm mở đầu "kích hoạt dv ..."
-        work = replaceRegex(#"kích\s+hoạt\s+(?:dv|dịch\s+vụ)\s+(?:truyền\s+hình\s+(?:quốc\s+tế|nhật)|truyen\s+hinh\s+(?:quoc\s+te|nhat)|\S+(?:\s*\([^)]*\))?)"#, in: work)
-        work = replaceRegex(#"truyền\s+hình\s+(?:quốc\s+tế|nhật)|truyen\s+hinh\s+(?:quoc\s+te|nhat)"#, in: work)
+        // 4. Tách ghi chú sau dấu chấm ". "
+        var note = ""
+        if let m = firstMatch(#"\.\s+([A-ZÀ-Ỹa-zà-ỹ].+)$"#, in: work) {
+            let cand = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+            if firstMatch(#"^(mac|id|email|phòng|phong|tầng|tang)\b"#, in: cand) == nil {
+                note = cand
+                if let r = work.range(of: m.full) {
+                    work = String(work[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
 
-        // MAC
+        // 5. Xóa cụm mở đầu ("kích hoạt stv(itv)", "kích hoạt dv stv(sakura)", "Cài lại Newhome")
+        work = replaceRegex(
+            #"^\s*(?:kích\s+hoạt|kich\s+hoat|lắp\s+mới|lap\s+moi|cài\s+lại|cai\s+lai|thu\s+hồi|thu\s+hoi|đổi\s+dịch\s+vụ|chuyển\s+dịch\s+vụ|thay\s+thế(?:\s+box\s+lỗi)?)(?:\s+(?:dv|dịch\s+vụ|dich\s+vu))?(?:\s+(?:truyền\s+hình\s+(?:quốc\s+tế|nhật)|truyen\s+hinh\s+(?:quoc\s+te|nhat)|stv\s*\([^)]*\)|itv\s*\([^)]*\)|sakura|newhome|itv|stv))?"#,
+            in: work
+        )
+
+        // 6. MAC
         var mac = ""
         if let m = firstMatch(#"\bmac\s*[:\-]?\s*([0-9a-f]{2}(?:[:\-][0-9a-f]{2}){5}|[0-9a-f]{12})\b"#, in: work) {
             let hex = m.group1.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "").uppercased()
@@ -502,44 +535,52 @@ enum ActivationMessageParser {
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // ID dịch vụ trước
+        // 7. ID dịch vụ trước
         var serviceId = ""
-        if let m = firstMatch(#"\bid\s*(?:sakura|itv|nhật|nhat|japan|stv|newhome)\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
+        if let m = firstMatch(#"\bid\s*(?:sakura|itv|nhật|nhat|japan|newhome)\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
             serviceId = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // ID quốc tế
+        // 8. ID chung
         var intlId = ""
-        if let m = firstMatch(#"\bid\s*(?:quốc\s*tế|quoc\s*te|qt)?\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
+        if let m = firstMatch(#"\bid\s*(?:quốc\s*tế|quoc\s*te|qt|stv)?\s*[:\-]?\s*([A-Za-z0-9_\-]+)"#, in: work) {
             intlId = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // Email
+        // Quy tắc Newhome: nếu chỉ có 1 ID chung và không nhắc tới STV -> coi là ID Newhome, bỏ trống STV
+        if service == .newhome && serviceId.isEmpty && !intlId.isEmpty && !low.contains("stv") {
+            serviceId = intlId
+            intlId = ""
+        }
+
+        // 9. Email
         var email = ""
         if let m = firstMatch(#"(?:email\s*[:\-]?\s*)?([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"#, in: work) {
             email = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // Hạn sử dụng dạng "còn 74 ngày stv"
+        // 10. Hạn sử dụng (hỗ trợ "còn 9 ngày stv, 2 ngày itv" và "còn 314 ngày")
         var expiryDays = ""
-        let note = ""
-        if let m = firstMatch(#"\b(còn\s+\d+\s*ngày(?:\s+(?!tầng|tang|phòng|phong|số|so|ngõ|ngo|ngách|ngach|đường|duong|phố|pho)[A-Za-z0-9À-ỹ]+){0,2})"#, in: work) {
-            expiryDays = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let m = firstMatch(#"\b(còn\s+\d+\s*ngày(?:\s+(?:stv|itv|sakura|newhome|quốc\s*tế|nhật))?(?:\s*[,;/]\s*(?:còn\s+)?\d+\s*ngày(?:\s+(?:stv|itv|sakura|newhome|quốc\s*tế|nhật))?)*)"#, in: work) {
+            expiryDays = m.group1.trimmingCharacters(in: CharacterSet(charactersIn: " ,;-"))
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        // Phòng / Tầng
+        // 11. Phòng / Tầng
         var room = ""
         if let m = firstMatch(#"\b((?:tầng|tang|phòng|phong)\s*[A-Za-z0-9]+|p\.?\s*\d+[A-Za-z]?)"#, in: work) {
             room = m.group1.trimmingCharacters(in: .whitespacesAndNewlines)
             work = work.replacingOccurrences(of: m.full, with: " ")
         }
 
-        let address = replaceRegex(#"\s+"#, in: work).trimmingCharacters(in: CharacterSet(charactersIn: " ,;-"))
+        let cleaned = replaceRegex(#"\s*[-–—,;]+\s*"#, in: work)
+        let address = replaceRegex(#"\s+"#, in: cleaned).trimmingCharacters(in: CharacterSet(charactersIn: " ,;-–—."))
+
         return ParsedActivationMessage(
+            actionType: actionType,
             service: service,
             mac: mac,
             internationalId: intlId,
@@ -550,5 +591,240 @@ enum ActivationMessageParser {
             room: room,
             address: address
         )
+    }
+}
+
+
+// MARK: - Kho Box & Tài khoản (Dark Mode, tự trừ kho khi lắp mới)
+
+enum WarehouseStatus: String, Codable, CaseIterable, Identifiable {
+    case inStock = "Trong kho"
+    case carried = "Mang đi"
+    case installed = "Đã lắp"
+    case faulty = "Lỗi / BH"
+
+    var id: String { rawValue }
+}
+
+struct WarehouseBox: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var mac: String
+    var model: String = "TX3 Mini 2/16"
+    var source: String = "Lô mới"
+    var status: WarehouseStatus = .inStock
+    var note: String = ""
+    var importedAt: Date = Date()
+}
+
+func normalizeWarehouseMac(_ raw: String) -> String {
+    let hex = raw.uppercased().filter { ("0"..."9").contains($0) || ("A"..."F").contains($0) }
+    guard hex.count == 12 else { return raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+    var pairs: [String] = []
+    var idx = hex.startIndex
+    for _ in 0..<6 {
+        let next = hex.index(idx, offsetBy: 2)
+        pairs.append(String(hex[idx..<next]))
+        idx = next
+    }
+    return pairs.joined(separator: ":")
+}
+
+@MainActor
+final class WarehouseStore: ObservableObject {
+    @Published var boxes: [WarehouseBox] = []
+    private let key = "dts_warehouse_boxes_v1"
+
+    init() { load() }
+
+    var totalCount: Int { boxes.count }
+    var inStockCount: Int { boxes.filter { $0.status == .inStock }.count }
+    var carriedCount: Int { boxes.filter { $0.status == .carried }.count }
+    var installedCount: Int { boxes.filter { $0.status == .installed }.count }
+    var faultyCount: Int { boxes.filter { $0.status == .faulty }.count }
+
+    func findByMac(_ raw: String) -> WarehouseBox? {
+        let norm = normalizeWarehouseMac(raw)
+        guard !norm.isEmpty else { return nil }
+        return boxes.first { normalizeWarehouseMac($0.mac) == norm }
+    }
+
+    @discardableResult
+    func importBox(mac rawMac: String, model: String = "TX3 Mini 2/16", source: String = "Lô mới", note: String = "") -> (Bool, String) {
+        let mac = normalizeWarehouseMac(rawMac)
+        guard mac.count >= 11 else { return (false, "Địa chỉ MAC chưa hợp lệ") }
+        if let existing = findByMac(mac) {
+            return (false, "MAC \(mac) đã có trong kho (\(existing.status.rawValue))")
+        }
+        boxes.insert(
+            WarehouseBox(
+                mac: mac,
+                model: model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "TX3 Mini 2/16" : model.trimmingCharacters(in: .whitespacesAndNewlines),
+                source: source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Nhập mới" : source.trimmingCharacters(in: .whitespacesAndNewlines),
+                status: .inStock,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            at: 0
+        )
+        save()
+        return (true, "Đã nhập kho (+1): \(mac)")
+    }
+
+    func setStatus(id: UUID, status: WarehouseStatus, note: String? = nil) {
+        guard let idx = boxes.firstIndex(where: { $0.id == id }) else { return }
+        boxes[idx].status = status
+        if let n = note { boxes[idx].note = n }
+        save()
+    }
+
+    @discardableResult
+    func markInstalledIfInWarehouse(_ rawMac: String, locationNote: String = "") -> Bool {
+        let norm = normalizeWarehouseMac(rawMac)
+        guard !norm.isEmpty, let idx = boxes.firstIndex(where: { normalizeWarehouseMac($0.mac) == norm }) else { return false }
+        let cur = boxes[idx]
+        if cur.status == .inStock || cur.status == .carried {
+            boxes[idx].status = .installed
+            if !locationNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                boxes[idx].note = locationNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            save()
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func recallToStock(_ rawMac: String) -> Bool {
+        let norm = normalizeWarehouseMac(rawMac)
+        guard !norm.isEmpty, let idx = boxes.firstIndex(where: { normalizeWarehouseMac($0.mac) == norm }) else { return false }
+        boxes[idx].status = .inStock
+        boxes[idx].note = "Thu hồi về kho"
+        save()
+        return true
+    }
+
+    func deleteBox(id: UUID) {
+        boxes.removeAll { $0.id == id }
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(boxes) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([WarehouseBox].self, from: data) else { return }
+        boxes = decoded
+    }
+}
+
+struct DtsAccount: Codable, Equatable {
+    var name: String
+    var email: String
+}
+
+@MainActor
+final class DtsAuthStore: ObservableObject {
+    @Published var isLoggedIn: Bool = false
+    @Published var currentUser: DtsAccount? = nil
+    @Published var lastOtpCode: String = ""
+
+    private let loggedKey = "dts_auth_logged_in_v1"
+    private let userKey = "dts_auth_current_user_v1"
+    private let accountsKey = "dts_auth_accounts_v1"
+
+    init() {
+        isLoggedIn = UserDefaults.standard.bool(forKey: loggedKey)
+        if let data = UserDefaults.standard.data(forKey: userKey),
+           let u = try? JSONDecoder().decode(DtsAccount.self, from: data) {
+            currentUser = u
+        }
+    }
+
+    private struct StoredCred: Codable {
+        var name: String
+        var password: String
+    }
+
+    private func loadAccounts() -> [String: StoredCred] {
+        guard let data = UserDefaults.standard.data(forKey: accountsKey),
+              let dict = try? JSONDecoder().decode([String: StoredCred].self, from: data) else { return [:] }
+        return dict
+    }
+
+    private func saveAccounts(_ dict: [String: StoredCred]) {
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: accountsKey)
+        }
+    }
+
+    func register(name: String, email: String, password: String) -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nm = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (em.split(separator: "@").first.map(String.init) ?? "Kỹ thuật viên") : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard em.contains("@"), em.contains(".") else { return (false, "Email chưa hợp lệ") }
+        guard password.count >= 6 else { return (false, "Mật khẩu cần tối thiểu 6 ký tự") }
+        var accounts = loadAccounts()
+        if accounts[em] != nil { return (false, "Email này đã được đăng ký") }
+        accounts[em] = StoredCred(name: nm, password: password)
+        saveAccounts(accounts)
+        setLoggedIn(DtsAccount(name: nm, email: em))
+        return (true, "Đăng ký thành công")
+    }
+
+    func login(email: String, password: String) -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard em.contains("@") else { return (false, "Email chưa hợp lệ") }
+        let accounts = loadAccounts()
+        guard let cred = accounts[em] else { return (false, "Chưa có tài khoản cho email này. Hãy tạo tài khoản mới.") }
+        guard cred.password == password else { return (false, "Mật khẩu không đúng") }
+        setLoggedIn(DtsAccount(name: cred.name, email: em))
+        return (true, "Đăng nhập thành công")
+    }
+
+    func loginQuick(name: String, email: String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nm = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        setLoggedIn(DtsAccount(name: nm.isEmpty ? "Kỹ thuật viên" : nm, email: em.isEmpty ? "user@dts.local" : em))
+    }
+
+    func requestResetOtp(email: String) -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard em.contains("@") else { return (false, "Vui lòng nhập email hợp lệ") }
+        let code = String(100000 + Int.random(in: 0...899999))
+        lastOtpCode = code
+        return (true, code)
+    }
+
+    func verifyResetOtp(_ entered: String) -> Bool {
+        !lastOtpCode.isEmpty && entered.trimmingCharacters(in: .whitespacesAndNewlines) == lastOtpCode
+    }
+
+    func resetPassword(email: String, newPassword: String) -> (Bool, String) {
+        let em = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard newPassword.count >= 6 else { return (false, "Mật khẩu mới cần tối thiểu 6 ký tự") }
+        var accounts = loadAccounts()
+        let nm = accounts[em]?.name ?? (em.split(separator: "@").first.map(String.init) ?? "Kỹ thuật viên")
+        accounts[em] = StoredCred(name: nm, password: newPassword)
+        saveAccounts(accounts)
+        lastOtpCode = ""
+        return (true, "Đổi mật khẩu thành công")
+    }
+
+    func logout() {
+        isLoggedIn = false
+        currentUser = nil
+        UserDefaults.standard.set(false, forKey: loggedKey)
+        UserDefaults.standard.removeObject(forKey: userKey)
+    }
+
+    private func setLoggedIn(_ user: DtsAccount) {
+        currentUser = user
+        isLoggedIn = true
+        UserDefaults.standard.set(true, forKey: loggedKey)
+        if let data = try? JSONEncoder().encode(user) {
+            UserDefaults.standard.set(data, forKey: userKey)
+        }
     }
 }
